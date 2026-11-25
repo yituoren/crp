@@ -14,7 +14,7 @@ import { pitstopNet, settleEvent, settlementOf } from './progressCore.js';
  * finished: a finished episode keeps the eliminations it had. Withdrawn teams are excluded.
  */
 type LegRow = { id: number; episode_id: number; type: string; sort: number; can_eliminate: number; eliminate_count: number };
-type EpisodeRow = { id: number; status: string; eliminate_count: number };
+type EpisodeRow = { id: number; status: string; eliminate_count: number; eliminate_dt_leg_id: number | null; eliminate_a_count: number; eliminate_b_count: number };
 
 /** Leg order across the whole event: episodes by sort, legs by sort */
 export function legOrder(eventId: number): LegRow[] {
@@ -61,7 +61,7 @@ export function recomputeEliminations(eventId: number): boolean {
   // penalties are settled first: the rankings below depend on what was waited out
   for (const id of settleEvent(eventId)) notify('progress', id);
   const legs = legOrder(eventId);
-  const episodes = all<EpisodeRow>('SELECT id, status, eliminate_count FROM episodes WHERE event_id = ? ORDER BY sort, id', eventId);
+  const episodes = all<EpisodeRow>('SELECT id, status, eliminate_count, eliminate_dt_leg_id, eliminate_a_count, eliminate_b_count FROM episodes WHERE event_id = ? ORDER BY sort, id', eventId);
   const teams = all<{ id: number; status: string; eliminated_leg_id: number | null; locked_from_leg_id: number | null }>(
     'SELECT id, status, eliminated_leg_id, locked_from_leg_id FROM teams WHERE event_id = ? ORDER BY sort, id', eventId,
   );
@@ -77,7 +77,20 @@ export function recomputeEliminations(eventId: number): boolean {
     }
     for (const leg of epLegs) if (leg.can_eliminate) cut(alive, elimAt, leg.eliminate_count, leg.id, (id) => arrivalMs(id, leg));
     const end = endLeg(epLegs);
-    if (end && ep.eliminate_count > 0) { const pen = pitstopNet(ep.id); cut(alive, elimAt, ep.eliminate_count, end.id, (id) => checkinMs(id, ep.id, end, pen.get(id) ?? 0)); }
+    if (end && ep.eliminate_dt_leg_id) {
+      const dt = get<{ detour_a: string; detour_b: string }>("SELECT detour_a, detour_b FROM legs WHERE id = ? AND episode_id = ? AND type = 'DT'", ep.eliminate_dt_leg_id, ep.id);
+      if (!dt) continue;
+      const a = dt.detour_a || 'A', b = dt.detour_b || 'B';
+      if (a === b) continue;
+      const pen = pitstopNet(ep.id);
+      const ranked = [...alive].map((id) => ({ id, t: checkinMs(id, ep.id, end, pen.get(id) ?? 0), choice: get<{ detour_choice: string | null }>('SELECT detour_choice FROM progress WHERE team_id = ? AND leg_id = ?', id, ep.eliminate_dt_leg_id)?.detour_choice }));
+      // Wait for every participant, including teams with missing or ambiguous choices.
+      if (ranked.some((r) => r.t === null || (r.choice !== a && r.choice !== b))) continue;
+      for (const [choice, count] of [[a, ep.eliminate_a_count], [b, ep.eliminate_b_count]] as const) {
+        const group = ranked.filter((r) => r.choice === choice).sort((x, y) => (y.t! - x.t!) || (y.id - x.id));
+        for (const r of group.slice(0, count)) { alive.delete(r.id); elimAt.set(r.id, end.id); }
+      }
+    } else if (end && ep.eliminate_count > 0) { const pen = pitstopNet(ep.id); cut(alive, elimAt, ep.eliminate_count, end.id, (id) => checkinMs(id, ep.id, end, pen.get(id) ?? 0)); }
   }
   const nextLegId = (legId: number) => { const i = legs.findIndex((l) => l.id === legId); return i >= 0 && i + 1 < legs.length ? legs[i + 1]!.id : -1; }; // -1 = no later leg, nothing to lock
   let changed = false;

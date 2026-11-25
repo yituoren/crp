@@ -163,18 +163,35 @@ episodeRoutes.put('/episodes/:id', hostOnly, async (c) => {
     // episode elimination: the last N by check-in + net penalty, decided once everyone has checked in
     eliminate_count: b.eliminateCount === undefined ? before.eliminate_count : Math.max(0, int(b.eliminateCount, 0)),
   };
-  if (next.eliminate_count !== before.eliminate_count) assertStructureEditable(c, id);
+  const group = {
+    eliminate_dt_leg_id: b.eliminateDtLegId === undefined ? before.eliminate_dt_leg_id : b.eliminateDtLegId,
+    eliminate_a_count: b.eliminateACount === undefined ? before.eliminate_a_count : b.eliminateACount,
+    eliminate_b_count: b.eliminateBCount === undefined ? before.eliminate_b_count : b.eliminateBCount,
+  };
+  for (const count of [group.eliminate_a_count, group.eliminate_b_count]) {
+    if (!Number.isSafeInteger(count) || count < 0) throw bad('分组淘汰队数必须是非负整数');
+  }
+  if (group.eliminate_dt_leg_id !== null) {
+    if (!Number.isSafeInteger(group.eliminate_dt_leg_id)) throw bad('请选择本赛段的 DT');
+    const dt = get("SELECT * FROM legs WHERE id = ? AND episode_id = ? AND type = 'DT'", group.eliminate_dt_leg_id, id);
+    if (!dt) throw bad('请选择本赛段的 DT');
+    if ((dt.detour_a || 'A') === (dt.detour_b || 'B')) throw bad('分组淘汰的 DT 两个选项不能相同');
+    if (next.eliminate_count > 0) throw bad('普通淘汰和分组淘汰不能同时启用');
+    if (group.eliminate_a_count + group.eliminate_b_count === 0) throw bad('分组淘汰至少需要淘汰一队');
+  } else { group.eliminate_a_count = 0; group.eliminate_b_count = 0; }
+  const groupChanged = Object.entries(group).some(([key, value]) => before[key] !== value);
+  if (next.eliminate_count !== before.eliminate_count || groupChanged) assertStructureEditable(c, id);
   if (next.continuous_wait_min !== null && !previousEpisode(before as EpisodeRow)) throw bad('第一个赛段不能设为连续赛段');
   if (b.startAt && !next.start_at) throw bad('自动开始时间格式不正确');
   // the status goes in after the eliminations are recomputed, so finishing here locks the current result and reopening recomputes it
-  run('UPDATE episodes SET name=?, budget=?, notes=?, sort=?, start_at=?, inherit_rank=?, start_gap_min=?, continuous_wait_min=?, eliminate_count=? WHERE id=?',
-    next.name, next.budget, next.notes, next.sort, next.start_at, next.inherit_rank, next.start_gap_min, next.continuous_wait_min, next.eliminate_count, id);
+  run('UPDATE episodes SET name=?, budget=?, notes=?, sort=?, start_at=?, inherit_rank=?, start_gap_min=?, continuous_wait_min=?, eliminate_count=?, eliminate_dt_leg_id=?, eliminate_a_count=?, eliminate_b_count=? WHERE id=?',
+    next.name, next.budget, next.notes, next.sort, next.start_at, next.inherit_rank, next.start_gap_min, next.continuous_wait_min, next.eliminate_count, group.eliminate_dt_leg_id, group.eliminate_a_count, group.eliminate_b_count, id);
   if (next.status === 'finished') recomputeEliminations(before.event_id);
   run('UPDATE episodes SET status = ? WHERE id = ?', next.status, id);
   const elimChanged = recomputeEliminations(before.event_id);
-  audit(c.get('user'), 'update', 'episode', id, before, next);
+  audit(c.get('user'), 'update', 'episode', id, before, { ...next, ...group });
   notify('episodes');
-  if (elimChanged || next.eliminate_count !== before.eliminate_count || next.status !== before.status) notify('teams');
+  if (elimChanged || groupChanged || next.eliminate_count !== before.eliminate_count || next.status !== before.status) notify('teams');
   return c.json({ ok: true });
 });
 
@@ -327,6 +344,7 @@ episodeRoutes.put('/legs/:id', hostOnly, async (c) => {
   const fixed = before.type === 'SL' || before.type === 'PS';
   if (b.type !== undefined && b.type !== before.type && (fixed || b.type === 'SL' || b.type === 'PS')) throw bad('Starting Line 与中继站的类型固定，不能改成或改自其他类型');
   const f = legFields(b, before);
+  if (get('SELECT 1 FROM episodes WHERE eliminate_dt_leg_id = ?', id) && (f.type !== 'DT' || f.detour_a !== before.detour_a || f.detour_b !== before.detour_b)) throw bad('该 DT 正用于分组淘汰，请先关闭或更换分组淘汰设置再修改类型或选项');
   if (f.type !== before.type || !!f.can_eliminate !== !!before.can_eliminate || f.eliminate_count !== before.eliminate_count || !!f.shop_open !== !!before.shop_open) assertStructureEditable(c, before.episode_id);
   tx(() => {
   run(
@@ -436,6 +454,7 @@ episodeRoutes.delete('/legs/:id', hostOnly, (c) => {
   const before = legInEvent(c, id);
   assertStructureEditable(c, before.episode_id);
   if (before.type === 'SL' || before.type === 'PS') throw bad('Starting Line 与中继站不能删除');
+  if (get('SELECT 1 FROM episodes WHERE eliminate_dt_leg_id = ?', id)) throw bad('该 DT 正用于分组淘汰，请先关闭或更换分组淘汰设置');
   removeAttachmentFiles(all('SELECT path FROM attachments WHERE leg_id = ?', id));
   run('DELETE FROM legs WHERE id = ?', id);
   audit(c.get('user'), 'delete', 'leg', id, before);

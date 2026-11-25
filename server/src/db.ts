@@ -521,3 +521,8 @@ if (getSetting('currency_unit') !== 'cent') {
   setSetting('currency_unit', 'cent');
   db.exec('COMMIT');
 }
+
+// Optional DT grouping for episode elimination; existing episodes keep normal elimination.
+ensureColumn('episodes', 'eliminate_dt_leg_id', 'INTEGER');
+ensureColumn('episodes', 'eliminate_a_count', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('episodes', 'eliminate_b_count', 'INTEGER NOT NULL DEFAULT 0');
