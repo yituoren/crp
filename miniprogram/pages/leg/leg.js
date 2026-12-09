@@ -36,7 +36,7 @@ const { shareApp } = require('../../utils/share');
 Page({
   onShareAppMessage: shareApp,
   data: {
-    ready: false, missing: false, isHost: false, editable: false, isCoin: false, unit: '元',
+    ready: false, missing: false, isHost: false, editable: false, cutoffEditable: false, isCoin: false, unit: '元',
     leg: null, info: {}, staff: '', form: {}, cutoffs: [], shop: [], dirty: false,
     typeLabels: TYPES.map((t) => LEG_TYPE_LABEL[t]), typeIndex: 0, fixed: false, fixedLabel: '',
     shopLabels: [], attachments: [], canUpload: false, uploading: false,
@@ -63,6 +63,7 @@ Page({
     const canUpload = auth.isHost || ((race.myAssignment() || {}).role === 'station' && ((race.myAssignment() || {}).leg_ids || []).includes(leg.id));
     this.setData({
       ready: true, missing: false, isHost: auth.isHost, editable: race.episodes.length > 0 && (auth.isAdmin || ep.status === 'pending'), isCoin, unit: moneyUnit(),
+      cutoffEditable: auth.isAdmin || (auth.isHost && ep.status !== 'finished'),
       leg: { id: leg.id, type: leg.type, name: legName(leg), typeLabel: legTypeLabel(leg.type, last) }, staff, canUpload,
       fixed: leg.type === 'SL' || leg.type === 'PS', fixedLabel: `${legTypeLabel(leg.type, last)}（固定）`,
       info: {
@@ -80,10 +81,12 @@ Page({
     if (auth.isHost && !this.data.dirty) this.fill(leg);
   },
   fill(l) {
+    const cutoffs = (l.cutoffs || []).map((c) => ({ id: c.id, name: c.name, start: String(c.start_min), interval: String(c.interval_min), cost: c.cost ? String(c.cost) : '' }));
+    this.savedCutoffs = JSON.stringify(cutoffs);
     this.setData({
       form: { type: l.type, name: l.name, description: l.description, address: l.address, map_url: l.map_url, clue_text: l.clue_text, judge_criteria: l.judge_criteria || '', open_time: l.open_time, close_time: l.close_time, detour_a: l.detour_a, detour_b: l.detour_b, can_eliminate: !!l.can_eliminate, eliminate_count: l.eliminate_count ? String(l.eliminate_count) : '' },
       typeIndex: Math.max(0, TYPES.indexOf(l.type)),
-      cutoffs: (l.cutoffs || []).map((c) => ({ id: c.id, name: c.name, start: String(c.start_min), interval: String(c.interval_min), cost: c.cost ? String(c.cost) : '' })),
+      cutoffs,
       shop: (l.shop || []).map((s) => ({ itemId: s.item_id, quantity: s.quantity === null ? '' : String(s.quantity), sold: s.sold, index: race.shopItems.findIndex((it) => it.id === s.item_id) })),
       dirty: false,
     });
@@ -116,7 +119,7 @@ Page({
     const shopItems = rows.map((r) => ({ item_id: r.itemId, quantity: r.quantity === '' ? null : Number(r.quantity) }));
     try {
       await api(`/legs/${this.legId}`, { method: 'PUT', body: Object.assign({}, f, { eliminate_count: f.eliminate_count === '' ? '' : Number(f.eliminate_count) }) });
-      if (this.data.editable) await api(`/legs/${this.legId}/cutoffs`, { method: 'PUT', body: { items } });
+      if (this.data.cutoffEditable && JSON.stringify(this.data.cutoffs) !== this.savedCutoffs) await api(`/legs/${this.legId}/cutoffs`, { method: 'PUT', body: { items } });
       if (this.data.editable && this.data.isCoin) await api(`/legs/${this.legId}/shop`, { method: 'PUT', body: { items: shopItems } });
       this.setData({ dirty: false });
       await race.loadEpisodes();

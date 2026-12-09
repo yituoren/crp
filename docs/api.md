@@ -79,7 +79,7 @@ All endpoints live under `/api`. Requests and responses are JSON unless noted. E
 | PUT | `/legs/:id` | host¹ | leg fields; structural fields (type, can_eliminate, eliminate_count) locked after start |
 | DELETE | `/legs/:id` | host¹ | |
 | PUT | `/episodes/:id/legs/order` | host¹ | `{ ids: [legId…] }` |
-| PUT | `/legs/:id/cutoffs` | host¹ | `{ items: [{ id?, name, start_min, interval_min, cost }] }` |
+| PUT | `/legs/:id/cutoffs` | host (admin only after finish) | `{ items: [{ id?, name, start_min, interval_min, cost }] }` |
 | PUT | `/legs/:id/tips` | host | `{ items: [{ id?, code, tip }] }` 锦囊 tips of the leg (codes unique per leg); editable while running. In `GET /episodes` each leg has `tips: [{ id, code, tip }]`, with `tip` null unless the caller is a host or the leg's station |
 | PUT | `/legs/:id/shop` | host¹ | `{ items: [{ item_id, quantity }] }` (event shop item ids, each at most once; `quantity` null = unlimited); replaces the leg's stock, and the leg's `shop_open` becomes "list not empty" |
 | POST | `/legs/:id/attachments` | host / station of the leg | multipart `file` (image or PDF, ≤ 10 MB) |

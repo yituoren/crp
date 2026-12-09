@@ -91,7 +91,7 @@ export function episodeInEvent(c: Context, id: number) {
   if (!ep || ep.event_id !== (c.get('event') as EventRow).id) throw notFound('赛段不存在');
   return ep;
 }
-/** Once an episode has started (running or finished) only admins may add, delete or reorder legs or change type, elimination and cutoff settings */
+/** Once an episode has started (running or finished) only admins may add, delete or reorder legs or change type and elimination settings */
 function assertStructureEditable(c: Context, episodeId: number) {
   const user = c.get('user');
   if (isAdminRole(user.role)) return;
@@ -369,7 +369,11 @@ episodeRoutes.put('/legs/:id/cutoffs', hostOnly, async (c) => {
   for (const it of items) { if (!it.name) throw bad('熔断种类名称不能为空'); if (it.cost < 0) throw bad('消耗不能为负数'); }
   const before = all('SELECT * FROM leg_cutoffs WHERE leg_id = ? ORDER BY sort, id', id);
   const same = before.length === items.length && before.every((o, i) => { const n = items[i]; return n.id === o.id && n.name === o.name && n.start_min === o.start_min && n.interval_min === o.interval_min && n.cost === o.cost; });
-  if (!same) assertStructureEditable(c, leg.episode_id);
+  if (same) return c.json({ ok: true });
+  const ep = episodeInEvent(c, leg.episode_id);
+  if (ep.status === 'finished' && !isAdminRole(c.get('user').role)) {
+    throw forbidden(`${ep.code} 已结束，只有管理员可以修改熔断`);
+  }
   tx(() => {
     const keep = new Set<number>();
     for (const it of items) {

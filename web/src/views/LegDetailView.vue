@@ -29,6 +29,8 @@ const isFixed = computed(() => leg.value?.type === 'SL' || leg.value?.type === '
 const selectableTypes = LEG_TYPES.filter((t) => t !== 'SL' && t !== 'PS');
 const form = reactive({ type: 'TI' as LegType, name: '', description: '', address: '', map_url: '', clue_text: '', judge_criteria: '', open_time: '', close_time: '', detour_a: '', detour_b: '', can_eliminate: false, eliminate_count: '' as number | '' });
 // Cutoff list: name, start, interval (minutes), cost in coin mode; saved as a whole with the leg
+const cutoffEditable = computed(() => auth.isAdmin || (auth.isHost && !!ep.value && ep.value.status !== 'finished'));
+let savedCutoffs = '';
 const cutoffs = ref<{ id: number; name: string; start: number; interval: number; cost: string }[]>([]);
 function addCutoff() { cutoffs.value.push({ id: 0, name: '', start: 0, interval: 0, cost: '' }); }
 function removeCutoff(i: number) { cutoffs.value.splice(i, 1); }
@@ -49,6 +51,7 @@ function fillForm() {
   filling = true;
   Object.assign(form, { type: l.type, name: l.name, description: l.description, address: l.address, map_url: l.map_url, clue_text: l.clue_text, judge_criteria: l.judge_criteria ?? '', open_time: l.open_time, close_time: l.close_time, detour_a: l.detour_a, detour_b: l.detour_b, can_eliminate: !!l.can_eliminate, eliminate_count: l.eliminate_count || '' });
   cutoffs.value = (l.cutoffs ?? []).map((c) => ({ id: c.id, name: c.name, start: c.start_min, interval: c.interval_min, cost: c.cost ? String(c.cost) : '' }));
+  savedCutoffs = JSON.stringify(cutoffs.value);
   shop.value = (l.shop ?? []).map((s) => ({ itemId: s.item_id, quantity: s.quantity ?? '' }));
   dirty.value = false;
   setTimeout(() => { filling = false; }, 0);
@@ -70,7 +73,7 @@ async function saveLeg() {
   const shopItems = shopRows.map((r) => ({ item_id: r.itemId, quantity: r.quantity === '' ? null : Number(r.quantity) }));
   try {
     await api(`/legs/${leg.value.id}`, { method: 'PUT', body });
-    if (race.structureEditable) await api(`/legs/${leg.value.id}/cutoffs`, { method: 'PUT', body: { items } });
+    if (cutoffEditable.value && JSON.stringify(cutoffs.value) !== savedCutoffs) await api(`/legs/${leg.value.id}/cutoffs`, { method: 'PUT', body: { items } });
     if (race.structureEditable && moneyMode() === 'coin') await api(`/legs/${leg.value.id}/shop`, { method: 'PUT', body: { items: shopItems } });
     await race.loadEpisodes(); fillForm(); ui.toast('环节已保存');
   } catch (e) { ui.error(e); }
@@ -132,14 +135,14 @@ const fmtSize = (n: number) => (n > 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1
             <div class="text-xs text-gray">所有队伍到达本环节后，按开始时间加本赛段前面环节的净罚时排序，最后到的几队淘汰。赛段末尾按签到的淘汰在「编辑赛段」里设置。</div>
           </div>
           <div class="edit-section">
-            <div class="edit-section-head"><span class="edit-section-title">熔断</span><button v-if="race.structureEditable" class="btn btn-text btn-sm" @click="addCutoff"><Icon name="add" size="16" />添加熔断</button></div>
+            <div class="edit-section-head"><span class="edit-section-title">熔断</span><button v-if="cutoffEditable" class="btn btn-text btn-sm" @click="addCutoff"><Icon name="add" size="16" />添加熔断</button></div>
             <div v-for="(c, i) in cutoffs" :key="i" class="cutoff-edit">
               <div class="cutoff-edit-top">
-                <input v-model="c.name" placeholder="种类名称" class="cutoff-name" :disabled="!race.structureEditable" />
-                <input v-if="moneyMode() === 'coin'" v-model="c.cost" type="number" min="0" step="1" inputmode="numeric" placeholder="消耗（币）" class="cutoff-cost" :disabled="!race.structureEditable" />
-                <button v-if="race.structureEditable" class="icon-btn icon-btn-sm icon-btn-danger" title="删除" @click="removeCutoff(i)"><Icon name="delete" size="18" /></button>
+                <input v-model="c.name" placeholder="种类名称" class="cutoff-name" :disabled="!cutoffEditable" />
+                <input v-if="moneyMode() === 'coin'" v-model="c.cost" type="number" min="0" step="1" inputmode="numeric" placeholder="消耗（币）" class="cutoff-cost" :disabled="!cutoffEditable" />
+                <button v-if="cutoffEditable" class="icon-btn icon-btn-sm icon-btn-danger" title="删除" @click="removeCutoff(i)"><Icon name="delete" size="18" /></button>
               </div>
-              <div class="hm-row cutoff-edit-times"><input v-model.number="c.start" type="number" min="0" step="1" inputmode="numeric" title="开始时间（分钟）" :disabled="!race.structureEditable" /><span>m 开始，间隔</span><input v-model.number="c.interval" type="number" min="0" step="1" inputmode="numeric" title="间隔时间（分钟）" :disabled="!race.structureEditable" /><span>m</span></div>
+              <div class="hm-row cutoff-edit-times"><input v-model.number="c.start" type="number" min="0" step="1" inputmode="numeric" title="开始时间（分钟）" :disabled="!cutoffEditable" /><span>m 开始，间隔</span><input v-model.number="c.interval" type="number" min="0" step="1" inputmode="numeric" title="间隔时间（分钟）" :disabled="!cutoffEditable" /><span>m</span></div>
             </div>
             <div v-if="!cutoffs.length" class="text-sm text-gray cutoff-empty">没有熔断</div>
           </div>

@@ -32,16 +32,16 @@
       </view>
 
       <view class="lg-sec">
-        <view class="flex-between"><text class="lg-sec-title">熔断</text><view wx:if="{{editable}}" class="lg-link" bindtap="addCutoff"><icon-m name="add" size="16" color="#0b57d0" />添加熔断</view></view>
+        <view class="flex-between"><text class="lg-sec-title">熔断</text><view wx:if="{{cutoffEditable}}" class="lg-link" bindtap="addCutoff"><icon-m name="add" size="16" color="#0b57d0" />添加熔断</view></view>
         <view wx:for="{{cutoffs}}" wx:key="index" class="lg-row">
           <view class="lg-row-top">
-            <input class="field lg-grow" value="{{item.name}}" disabled="{{!editable}}" data-i="{{index}}" data-field="name" bindinput="onCutoff" placeholder="种类名称" />
-            <input wx:if="{{isCoin}}" class="field lg-cost" type="number" value="{{item.cost}}" disabled="{{!editable}}" data-i="{{index}}" data-field="cost" bindinput="onCutoff" placeholder="消耗（币）" />
-            <view wx:if="{{editable}}" class="lg-del" data-i="{{index}}" bindtap="removeCutoff"><icon-m name="delete" size="18" color="#b3261e" /></view>
+            <input class="field lg-grow" value="{{item.name}}" disabled="{{!cutoffEditable}}" data-i="{{index}}" data-field="name" bindinput="onCutoff" placeholder="种类名称" />
+            <input wx:if="{{isCoin}}" class="field lg-cost" type="number" value="{{item.cost}}" disabled="{{!cutoffEditable}}" data-i="{{index}}" data-field="cost" bindinput="onCutoff" placeholder="消耗（币）" />
+            <view wx:if="{{cutoffEditable}}" class="lg-del" data-i="{{index}}" bindtap="removeCutoff"><icon-m name="delete" size="18" color="#b3261e" /></view>
           </view>
           <view class="lg-hm">
-            <input class="lg-num" type="number" value="{{item.start}}" disabled="{{!editable}}" data-i="{{index}}" data-field="start" bindinput="onCutoff" /><text>m 开始，间隔</text>
-            <input class="lg-num" type="number" value="{{item.interval}}" disabled="{{!editable}}" data-i="{{index}}" data-field="interval" bindinput="onCutoff" /><text>m</text>
+            <input class="lg-num" type="number" value="{{item.start}}" disabled="{{!cutoffEditable}}" data-i="{{index}}" data-field="start" bindinput="onCutoff" /><text>m 开始，间隔</text>
+            <input class="lg-num" type="number" value="{{item.interval}}" disabled="{{!cutoffEditable}}" data-i="{{index}}" data-field="interval" bindinput="onCutoff" /><text>m</text>
           </view>
         </view>
         <view wx:if="{{!cutoffs.length}}" class="text-sm text-gray">没有熔断</view>
