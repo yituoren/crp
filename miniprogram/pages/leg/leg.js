@@ -31,7 +31,10 @@ function pickerFailed(err) {
   }
 }
 
+const { shareApp } = require('../../utils/share');
+
 Page({
+  onShareAppMessage: shareApp,
   data: {
     ready: false, missing: false, isHost: false, editable: false, isCoin: false, unit: '元',
     leg: null, info: {}, staff: '', form: {}, cutoffs: [], shop: [], dirty: false,
