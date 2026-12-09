@@ -18,11 +18,10 @@ const NAV = [
 ];
 const BOTTOM = ['today', 'announcements', 'episodes', 'currency', 'progress'];
 
-const { shareApp, showShareMenu } = require('../../utils/share');
+const { shareApp } = require('../../utils/share');
 
 Page({
   onShareAppMessage: shareApp,
-  onShow: showShareMenu,
   data: {
     loading: true, event: null, isHost: false, online: true, unread: 0,
     nav: NAV, bottom: NAV.filter((n) => BOTTOM.includes(n.name)), current: 'today',

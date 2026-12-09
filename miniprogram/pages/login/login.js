@@ -2,11 +2,10 @@
 // (existing crew ID + password, or a new one) and is signed in automatically from then on
 const session = require('../../utils/session');
 
-const { shareApp, showShareMenu } = require('../../utils/share');
+const { shareApp } = require('../../utils/share');
 
 Page({
   onShareAppMessage: shareApp,
-  onShow: showShareMenu,
   data: { stage: 'loading', mode: 'login', username: '', password: '', password2: '', msg: '', busy: false },
   ticket: '',
 

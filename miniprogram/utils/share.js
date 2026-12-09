@@ -7,11 +7,4 @@ function shareApp() {
   };
 }
 
-function showShareMenu() {
-  wx.showShareMenu({
-    menus: ['shareAppMessage'],
-    fail: (err) => console.warn('showShareMenu failed', err.errMsg),
-  });
-}
-
-module.exports = { shareApp, showShareMenu };
+module.exports = { shareApp };
