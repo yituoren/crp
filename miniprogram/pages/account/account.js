@@ -11,10 +11,11 @@ const prompt = (title, value, placeholder) => new Promise((resolve) => wx.showMo
   success: (r) => resolve(r.confirm ? (r.content || '').trim() : null), fail: () => resolve(null),
 }));
 
-const { shareApp } = require('../../utils/share');
+const { shareApp, showShareMenu } = require('../../utils/share');
 
 Page({
   onShareAppMessage: shareApp,
+  onShow: showShareMenu,
   data: {
     isAdmin: false, tab: 'me', me: {}, role: '', initial: '?', renaming: false, newName: '',
     pw: { oldPassword: '', newPassword: '', newPassword2: '' }, pwMsg: '',

@@ -11,6 +11,7 @@
   <view class="home-tabs">
     <view class="home-tab {{tab === 'mine' ? 'on' : ''}}" data-tab="mine" bindtap="setTab"><icon-m name="inbox" size="18" color="{{tab === 'mine' ? '#041e49' : '#444746'}}" />我的比赛<text class="home-tab-n">{{mineCount}}</text></view>
     <view class="home-tab {{tab === 'all' ? 'on' : ''}}" data-tab="all" bindtap="setTab"><icon-m name="public" size="18" color="{{tab === 'all' ? '#041e49' : '#444746'}}" />全部比赛<text class="home-tab-n">{{allCount}}</text></view>
+    <button class="btn btn-text home-share" hover-class="btn-hover" open-type="share">分享小程序</button>
   </view>
 
   <view wx:if="{{loading}}" class="loading"><view class="spinner"></view></view>

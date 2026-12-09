@@ -8,14 +8,14 @@ const STATUS_TEXT = { pending: '未开始', running: '进行中', finished: '已
 const roleText = (e) => (!e.joined ? (e.pending ? '待审核' : '未加入') : e.role === 'admin' ? '管理员' : e.role === 'host' ? '主办' : '幕后');
 const snippet = (e) => [e.ownerName ? `主办 ${e.ownerName}` : '', `${e.memberCount} 名幕后`].filter(Boolean).join(' · ');
 
-const { shareApp } = require('../../utils/share');
+const { shareApp, showShareMenu } = require('../../utils/share');
 
 Page({
   onShareAppMessage: shareApp,
   data: { loading: true, tab: 'mine', q: '', rows: [], mineCount: 0, allCount: 0, emptyText: '', joining: null, code: '', note: '' },
   events: [],
 
-  onShow() { this.load(); },
+  onShow() { showShareMenu(); this.load(); },
   onPullDownRefresh() { this.load().then(() => wx.stopPullDownRefresh()); },
 
   async load() {

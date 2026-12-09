@@ -19,3 +19,6 @@
 .home-status { font-weight: 500; }
 .home-status.status-running { color: var(--success); }
 .home-status.status-finished { color: var(--gray-500); }
+
+.home-tabs { flex-wrap: wrap; }
+.home-tabs .home-share { margin-left: auto !important; min-height: 36px; padding: 0 4px; font-size: 14px; }

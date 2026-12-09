@@ -31,10 +31,11 @@ function pickerFailed(err) {
   }
 }
 
-const { shareApp } = require('../../utils/share');
+const { shareApp, showShareMenu } = require('../../utils/share');
 
 Page({
   onShareAppMessage: shareApp,
+  onShow: showShareMenu,
   data: {
     ready: false, missing: false, isHost: false, editable: false, cutoffEditable: false, isCoin: false, unit: '元',
     leg: null, info: {}, staff: '', form: {}, cutoffs: [], shop: [], dirty: false,

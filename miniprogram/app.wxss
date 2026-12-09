@@ -134,3 +134,5 @@ input.field { padding: 0 16px; }
 .tabs-row { display: inline-flex; }
 .tab { padding: 10px 14px; font-size: 14px; font-weight: 500; color: var(--gray-600); border-bottom: 3px solid transparent; }
 .tab.on { color: var(--primary); border-bottom-color: var(--primary); }
+
+.share-action { display: flex; justify-content: center; margin-top: 12px; }

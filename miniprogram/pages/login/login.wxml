@@ -33,6 +33,7 @@
         <text wx:else class="link" data-mode="login" bindtap="setMode">已有账号？去登录</text>
       </view>
     </view>
+    <view class="share-action"><button class="btn btn-text" hover-class="btn-hover" open-type="share">分享小程序</button></view>
     <filing-info />
   </view>
 </view>
