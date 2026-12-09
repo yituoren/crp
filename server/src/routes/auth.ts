@@ -40,6 +40,7 @@ async function createAccount(c: Context, b: { username?: unknown; password?: unk
 
 /** Registration is open to everyone; events are joined with an invite code */
 authRoutes.post('/register', async (c) => {
+  if (fromMiniProgram(c)) throw bad('请通过小程序微信登录页面注册');
   const user = await createAccount(c, await body(c));
   if (user instanceof Response) return user;
   await issueToken(c, user);

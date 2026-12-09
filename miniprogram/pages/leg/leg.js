@@ -11,6 +11,26 @@ const { confirm, toast } = require('../../utils/dialogs');
 const TYPES = Object.keys(LEG_TYPE_LABEL).filter((t) => t !== 'SL' && t !== 'PS');
 const fmtSize = (n) => (n > 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.round(n / 1024)} KB`);
 
+// WeChat displays its official privacy prompt when a picker needs consent.
+function pickerFailed(err) {
+  const message = err.errMsg || '';
+  const code = Number(err.errno || err.errCode);
+  if (code === 112 || /not declared|privacy api banned/i.test(message)) {
+    toast('小程序尚未开通此项隐私权限，请联系管理员');
+  } else if (code === 104 || /privacy/i.test(message)) {
+    toast('未获得隐私授权，可在「我的账号」查看隐私保护指引后重试');
+  } else if (code === 103 || /auth|denied|permission/i.test(message)) {
+    wx.showModal({
+      title: '未获得访问权限',
+      content: '请检查小程序授权和手机系统中微信的相机、相册权限，再重新选择附件。',
+      confirmText: '去设置',
+      success: (r) => { if (r.confirm) wx.openSetting({ fail: () => toast('请在微信中手动检查权限') }); },
+    });
+  } else if (!/cancel/i.test(message)) {
+    toast('无法选择附件，请稍后重试');
+  }
+}
+
 Page({
   data: {
     ready: false, missing: false, isHost: false, editable: false, isCoin: false, unit: '元',
@@ -119,11 +139,18 @@ Page({
     });
   },
   upload() {
+    if (this.data.uploading) return;
     wx.showActionSheet({
       itemList: ['图片（相册或拍照）', 'PDF（从微信聊天选择）'],
       success: (r) => {
-        if (r.tapIndex === 0) wx.chooseMedia({ count: 1, mediaType: ['image'], success: (m) => this.send(m.tempFiles[0].tempFilePath, m.tempFiles[0].size) });
-        else wx.chooseMessageFile({ count: 1, type: 'file', extension: ['pdf'], success: (m) => this.send(m.tempFiles[0].path, m.tempFiles[0].size) });
+        const success = (result) => {
+          const file = result.tempFiles && result.tempFiles[0];
+          const path = file && (file.tempFilePath || file.path);
+          if (!path) { toast('未能读取附件，请重新选择'); return; }
+          this.send(path, file.size);
+        };
+        if (r.tapIndex === 0) wx.chooseMedia({ count: 1, mediaType: ['image'], success, fail: pickerFailed });
+        else wx.chooseMessageFile({ count: 1, type: 'file', extension: ['pdf'], success, fail: pickerFailed });
       },
     });
   },
@@ -133,8 +160,12 @@ Page({
     wx.uploadFile({
       url: apiUrl(`/legs/${this.legId}/attachments`), filePath: path, name: 'file', header: authHeader(),
       success: async (r) => {
-        if (r.statusCode >= 200 && r.statusCode < 300) { await race.loadEpisodes(); toast('上传成功'); }
-        else { let msg = '上传失败'; try { msg = JSON.parse(r.data).error || msg; } catch (e) { /* keep */ } toast(msg); }
+        let result;
+        try { result = JSON.parse(r.data); } catch (e) { result = null; }
+        if (r.statusCode < 200 || r.statusCode >= 300) { toast((result && result.error) || '上传失败'); return; }
+        if (!result || !result.id) { toast('未能确认上传结果，请刷新查看'); return; }
+        toast(result.pending ? '图片已提交，审核通过后可见' : '上传成功');
+        try { await race.loadEpisodes(); } catch (e) { toast('附件已提交，请稍后刷新查看'); }
       },
       fail: () => toast('网络连接失败'),
       complete: () => this.setData({ uploading: false }),

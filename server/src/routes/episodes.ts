@@ -2,7 +2,7 @@ import { Hono, type Context } from 'hono';
 import fs from 'node:fs';
 import path from 'node:path';
 import { all, get, run, tx, now, UPLOAD_DIR, fromCents } from '../db.js';
-import { fromMiniProgram, checkImageLater } from '../wxsec.js';
+import { fromMiniProgram, checkAttachmentName, miniAttachmentMime, submitImage, expirePendingImages } from '../wxsec.js';
 import { hostOnly, canUploadToLeg, isAdminRole, isHostRole, parseLegIds, type Env, type EventRow } from '../auth.js';
 import { audit, body, str, int, intParam, notify, bad, notFound, forbidden, money, isoOrNull } from '../util.js';
 import { startEpisodeNow, departurePlan, previousEpisode, startBlockedReason, type EpisodeRow } from '../episodeStart.js';
@@ -55,7 +55,7 @@ export function shopStock(where: string, ...params: number[]) {
 export function loadEpisodes(eventId: number) {
   const episodes = all('SELECT * FROM episodes WHERE event_id = ? ORDER BY sort, id', eventId);
   const legs = all('SELECT l.* FROM legs l JOIN episodes e ON e.id = l.episode_id WHERE e.event_id = ? ORDER BY l.episode_id, l.sort, l.id', eventId);
-  const atts = all('SELECT a.id, a.leg_id, a.filename, a.mime, a.size, a.uploaded_by, a.created_at FROM attachments a JOIN legs l ON l.id = a.leg_id JOIN episodes e ON e.id = l.episode_id WHERE e.event_id = ? ORDER BY a.id', eventId);
+  const atts = all('SELECT a.id, a.leg_id, a.filename, a.mime, a.size, a.uploaded_by, a.created_at FROM attachments a JOIN legs l ON l.id = a.leg_id JOIN episodes e ON e.id = l.episode_id WHERE e.event_id = ? AND a.wx_pending = 0 ORDER BY a.id', eventId);
   const attByLeg = new Map<number, any[]>();
   for (const a of atts) {
     if (!attByLeg.has(a.leg_id)) attByLeg.set(a.leg_id, []);
@@ -504,17 +504,34 @@ episodeRoutes.post('/legs/:id/attachments', async (c) => {
   const file = form['file'];
   if (!(file instanceof File)) throw bad('缺少文件');
   if (file.size > MAX_UPLOAD) throw bad('文件过大，请压缩至 10MB 以内');
-  const ext = path.extname(file.name).slice(0, 10) || '';
+  const bytes = Buffer.from(await file.arrayBuffer());
+  const mini = fromMiniProgram(c);
+  const mime = mini ? miniAttachmentMime(bytes) : file.type || 'application/octet-stream';
+  const pending = mini && mime.startsWith('image/');
+  const filename = file.name.slice(0, 200);
+  const openid = mini ? await checkAttachmentName(filename, user.id, pending) : null;
+  if (pending) expirePendingImages();
+  const ext = path.extname(file.name).slice(0, 10);
   const stored = `${legId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}${ext}`;
-  fs.writeFileSync(path.join(UPLOAD_DIR, stored), Buffer.from(await file.arrayBuffer()));
-  const r = run(
-    'INSERT INTO attachments(leg_id, filename, mime, path, size, uploaded_by, created_at) VALUES (?,?,?,?,?,?,?)',
-    legId, file.name.slice(0, 200), file.type || 'application/octet-stream', stored, file.size, user.id, now(),
-  );
-  audit(user, 'upload', 'attachment', Number(r.lastInsertRowid), undefined, { legId, filename: file.name });
-  if (fromMiniProgram(c) && (file.type || '').startsWith('image/')) checkImageLater(c, Number(r.lastInsertRowid), user.id);
+  fs.writeFileSync(path.join(UPLOAD_DIR, stored), bytes);
+  let id: number | undefined;
+  try {
+    const r = run(
+      'INSERT INTO attachments(leg_id, filename, mime, path, size, uploaded_by, created_at, wx_pending) VALUES (?,?,?,?,?,?,?,?)',
+      legId, filename, mime, stored, file.size, user.id, now(), pending ? 1 : 0,
+    );
+    id = Number(r.lastInsertRowid);
+    if (pending) await submitImage(id, openid!);
+  } catch (err) {
+    if (id) run('DELETE FROM attachments WHERE id = ?', id);
+    removeAttachmentFiles([{ path: stored }]);
+    if (pending) return c.json({ error: '图片审核提交失败，请稍后重新上传' }, 503);
+    throw err;
+  }
+  audit(user, 'upload', 'attachment', id, undefined, { legId, filename, pending });
+  if (pending) return c.json({ id, pending: true }, 202);
   notify('episodes', leg.episode_id);
-  return c.json({ id: Number(r.lastInsertRowid), url: `/api/files/${Number(r.lastInsertRowid)}` });
+  return c.json({ id, url: `/api/files/${id}` });
 });
 
 episodeRoutes.delete('/attachments/:id', async (c) => {
@@ -533,7 +550,7 @@ episodeRoutes.delete('/attachments/:id', async (c) => {
 export const fileRoutes = new Hono<Env>();
 fileRoutes.get('/files/:id', (c) => {
   const id = intParam(c, 'id');
-  const att = get('SELECT * FROM attachments WHERE id = ?', id);
+  const att = get('SELECT * FROM attachments WHERE id = ? AND wx_pending = 0', id);
   if (!att) throw notFound('附件不存在');
   const full = path.join(UPLOAD_DIR, att.path);
   if (!fs.existsSync(full)) throw notFound('文件已丢失');

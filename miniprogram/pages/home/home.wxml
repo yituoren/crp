@@ -22,6 +22,7 @@
       <view class="home-meta"><text class="home-status status-{{item.status}}">{{item.statusText}}</text><text>{{item.date}}</text></view>
     </view>
   </view>
+  <filing-info />
 </view>
 
 <block wx:if="{{joining}}">

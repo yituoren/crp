@@ -1,0 +1,1 @@
+<view class="filing" role="button" bindtap="details">{{number || '小程序备案查询'}}</view>

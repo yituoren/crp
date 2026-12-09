@@ -33,7 +33,9 @@ const seeded = seed();
 console.log(`[seed] events=${seeded.events} episodes=${seeded.episodes} teams=${seeded.teams}`);
 
 const app = new Hono<Env>();
-app.use(logger());
+// Do not log signed callback queries or temporary image tickets.
+const logRequest = logger();
+app.use((c, next) => c.req.path.startsWith('/api/wx/') ? next() : logRequest(c, next));
 app.use(compress()); // gzip/br: JSON and JS shrink to roughly a quarter
 // hashed static assets can be cached forever
 app.use('/assets/*', async (c, next) => {
@@ -50,6 +52,7 @@ app.onError((err, c) => {
 const api = new Hono<Env>();
 api.route('/auth', authRoutes);
 api.route('/wx', wxRoutes); // WeChat content security: image links for the checker and its verdict push
+api.get('/wx/filing', (c) => c.json({ number: process.env.WX_FILING_NUMBER?.trim() || '' }));
 api.get('/health', (c) => c.json({ ok: true, time: new Date().toISOString() }));
 
 // Before entering an event: event list / join, account management, system backups

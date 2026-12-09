@@ -41,6 +41,7 @@
         <view class="acc-row-value">{{me.wxBound ? '已绑定' : '未绑定'}}</view>
         <view class="acc-row-action"><view wx:if="{{me.wxBound}}" class="act danger" bindtap="unbind">解除绑定</view></view>
       </view>
+      <view class="acc-row"><view class="acc-row-label">隐私</view><view class="acc-row-value"><view class="act" bindtap="openPrivacy">查看隐私保护指引</view></view></view>
     </view>
     <view class="card acc-card">
       <view class="acc-card-title">密码</view>

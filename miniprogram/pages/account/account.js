@@ -58,10 +58,20 @@ Page({
       toast('密码修改成功');
     } catch (e) { this.setData({ pwMsg: e.message }); }
   },
+  openPrivacy() {
+    if (!wx.openPrivacyContract) { toast('请升级微信后查看隐私保护指引'); return; }
+    wx.openPrivacyContract({ fail: () => toast('暂时无法打开隐私保护指引，请稍后重试') });
+  },
   /** The next visit asks for the crew ID and password again */
   async unbind() {
     if (!(await confirm('解除微信绑定', '解除后会退出小程序，下次进入需要重新输入幕后ID和密码绑定。', { danger: true, okText: '解除' }))) return;
-    try { await api('/auth/wx-unbind', { method: 'POST' }); } catch (e) { /* signed out anyway */ }
+    try {
+      const result = await api('/auth/wx-unbind', { method: 'POST', retries: 0 });
+      if (!result || !result.ok) throw new Error('请检查绑定状态后重试');
+    } catch (e) {
+      toast(`未能确认解绑，${e.message}`);
+      return;
+    }
     session.signOut();
     wx.reLaunch({ url: '/pages/login/login' });
   },

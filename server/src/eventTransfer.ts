@@ -46,7 +46,7 @@ function selectEventTables(eventId: number): Record<string, Row[]> {
     leg_cutoffs: all(`SELECT * FROM leg_cutoffs WHERE leg_id IN (${lg}) ORDER BY id`, eventId),
     leg_tips: all(`SELECT * FROM leg_tips WHERE leg_id IN (${lg}) ORDER BY id`, eventId),
     leg_shop_items: all(`SELECT * FROM leg_shop_items WHERE leg_id IN (${lg}) ORDER BY id`, eventId),
-    attachments: all(`SELECT * FROM attachments WHERE leg_id IN (${lg}) ORDER BY id`, eventId),
+    attachments: all(`SELECT * FROM attachments WHERE wx_pending = 0 AND leg_id IN (${lg}) ORDER BY id`, eventId),
     teams: all('SELECT * FROM teams WHERE event_id = ? ORDER BY id', eventId),
     assignments: all(`SELECT * FROM assignments WHERE episode_id IN (${ep}) ORDER BY id`, eventId),
     progress: all(`SELECT * FROM progress WHERE episode_id IN (${ep}) ORDER BY id`, eventId),

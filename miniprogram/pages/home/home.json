@@ -1,6 +1,7 @@
 {
   "enablePullDownRefresh": true,
   "usingComponents": {
+    "filing-info": "/components/filing/filing",
     "icon-m": "/components/icon/icon",
     "m-bar": "/components/m-bar/m-bar"
   }

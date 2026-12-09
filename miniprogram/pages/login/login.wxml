@@ -33,5 +33,6 @@
         <text wx:else class="link" data-mode="login" bindtap="setMode">已有账号？去登录</text>
       </view>
     </view>
+    <filing-info />
   </view>
 </view>
