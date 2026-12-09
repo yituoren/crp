@@ -88,11 +88,13 @@ server {
   location / { return 301 https://$DOMAIN\$request_uri; }
 }
 
-# HTTPS for any other name (the bare IP has no certificate): refuse the handshake
+# Allow clients without SNI to send the HTTP Host. Reject unmatched hosts.
 server {
   listen 443 ssl default_server;
   listen [::]:443 ssl default_server;
-  ssl_reject_handshake on;
+  ssl_certificate $CERT_DIR/fullchain.pem;
+  ssl_certificate_key $CERT_DIR/privkey.pem;
+  return 444;
 }
 
 # www over HTTPS: redirect to the primary address
