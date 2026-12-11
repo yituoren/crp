@@ -3,7 +3,7 @@ import { computed, ref } from 'vue';
 import { useAuth } from '@/stores/auth';
 import { useRace } from '@/stores/race';
 import { fmtTime, fmtTimeSec, fmtDurMs, fmtPenMin } from '@/utils/time';
-import { legName, endLabel, startLabel, hasStart, typeCode, type LegType, type Team } from '@/types';
+import { legName, endLabel, startLabel, hasStart, typeCode, hasDuelQueue, type Leg, type LegType, type Team } from '@/types';
 import { exportProgressXlsx, type ExportCell, type ExportGroup, type ExportRow } from '@/utils/progressExport';
 import { useUi } from '@/stores/ui';
 import EpSelector from '@/components/EpSelector.vue';
@@ -62,10 +62,11 @@ function cell(teamId: number, legId: number, single: boolean, isPs = false): MxC
   const stop = race.stoppedLabel(teamId, legId);
   if (stop) return { start: fmtTime(start), end: stop, dur: '-', cls: '' }; // out of the race before finishing: no running time
   if (finished.value) return { start: fmtTime(start), end: '未完成', dur: '-', cls: '' }; // a finished episode no longer runs
-  // waiting only for a real reason (twist card, settlement); a start a few seconds ahead of this device's clock is just running
+  // Twist or settlement delays postpone the task start; time spent in a duel queue is part of the leg.
   if (race.waitingUntil(teamId, legId)) return { start: fmtTime(start), end: '等待中', dur: '-', cls: 'mx-arrived' };
   const ms = Math.max(0, now.value - startMs - branchElapsed(teamId, legId, null)) + pen;
-  return { start: fmtTime(start), end: '进行中', dur: fmtDurMs(ms), ms, cls: 'mx-arrived' };
+  const waiting = race.duelQueues.some(q => q.leg_id === legId && (q.last_team_id === teamId || q.team_ids.includes(teamId)));
+  return { start: fmtTime(start), end: waiting ? '等待中' : '进行中', dur: fmtDurMs(ms), ms, cls: 'mx-arrived' };
 }
 /** Side quest columns: start / end / duration */
 function branchCell(teamId: number, legId: number): MxCell {
@@ -78,9 +79,26 @@ function branchCell(teamId: number, legId: number): MxCell {
   const ms = (bp.completed_at ? new Date(bp.completed_at).getTime() : now.value) - s + pen;
   return { start: fmtTime(bp.arrived_at), end: bp.completed_at ? fmtTime(bp.completed_at) : '进行中', dur: fmtDurMs(ms), ms, cls: bp.completed_at ? 'mx-done' : 'mx-arrived' };
 }
+/** Manual DT matches can record several wins for one team. Keep opponents in match order. */
+const defeatedByLeg = computed(() => {
+  const byLeg = new Map<number, Map<number, Set<string>>>();
+  for (const d of [...race.dtDuels].sort((a, b) => a.id - b.id)) {
+    const winners = byLeg.get(d.leg_id) ?? new Map<number, Set<string>>();
+    byLeg.set(d.leg_id, winners);
+    if (d.winner_team_id === null) continue;
+    const loser = d.team_a_id === d.winner_team_id ? d.team_b_id : d.team_a_id;
+    const code = race.teamById.get(loser)?.code;
+    if (!code) continue;
+    const opponents = winners.get(d.winner_team_id) ?? new Set<string>();
+    opponents.add(code);
+    winners.set(d.winner_team_id, opponents);
+  }
+  return byLeg;
+});
 /** Legs with extra info get extra columns at the end of the group; pit stops get "penalty" and "final" */
-function extraCols(l: { type: string }): string[] {
-  if (l.type === 'DT') return ['绕道选择'];
+function extraCols(l: Leg): string[] {
+  if (l.type === 'DT') return l.dt_group_duel || defeatedByLeg.value.has(l.id) ? ['绕道选择', '战胜队伍'] : ['绕道选择'];
+  if (l.type === 'FO' && (hasDuelQueue(l) || defeatedByLeg.value.has(l.id))) return ['战胜队伍'];
   if (l.type === 'RB') return ['完成人'];
   if (l.type === 'FF') return ['快进结果'];
   if (l.type === 'UT' || l.type === 'YD') return ['施加对象'];
@@ -88,8 +106,9 @@ function extraCols(l: { type: string }): string[] {
   if (l.type === 'PS') return ['罚时', '结算'];
   return [];
 }
-const extraCol = (l: { type: string }) => extraCols(l).length > 0;
-function extraVal(teamId: number, l: { id: number; type: string }, i = 0): string {
+const extraCol = (l: Leg) => extraCols(l).length > 0;
+function extraVal(teamId: number, l: Leg, i = 0): string {
+  if (l.type === 'FO' || (l.type === 'DT' && i === 1)) return Array.from(defeatedByLeg.value.get(l.id)?.get(teamId) ?? []).join('、');
   if (l.type === 'PS') {
     const r = race.pitstop.find((x) => x.team_id === teamId);
     if (i === 0) return !r || !r.penalty_minutes ? '-' : fmtPenMin(r.penalty_minutes);
@@ -105,7 +124,7 @@ function extraVal(teamId: number, l: { id: number; type: string }, i = 0): strin
 }
 /** Cell contents: start / end / duration */
 const isSingleCol = (l: { type: string }) => !hasStart(l.type as LegType);
-const colspanOf = (l: { id: number; type: string }) => (isSingleCol(l) ? 1 : 3) + (branchOf(l) ? 3 : 0) + extraCols(l).length;
+const colspanOf = (l: Leg) => (isSingleCol(l) ? 1 : 3) + (branchOf(l) ? 3 : 0) + extraCols(l).length;
 /** The latest record of a team: how long ago while the episode runs; a finished episode shows the time itself (the table no longer changes) */
 function lastAgo(teamId: number): string {
   let last = 0;
@@ -171,7 +190,7 @@ const orderedTeams = computed(() => {
 const rankOf = computed(() => { const m = new Map<number, number>(); let n = 0; for (const t of orderedTeams.value) if (statusHere(t) === 'alive') m.set(t.id, ++n); return m; });
 /** Cell background by column kind: times, durations / penalties, task details, blanks */
 type CellKind = 'time' | 'dur' | 'extra';
-const kindCls = (text: string, kind: CellKind) => (text === '-' ? 'mx2-c-blank' : `mx2-c-${kind}`);
+const kindCls = (text: string, kind: CellKind) => (!text || text === '-' ? 'mx2-c-blank' : `mx2-c-${kind}`);
 /** Extra columns: pit stop penalty counts as a duration, the settled time as a time, the rest are task details */
 const extraKind = (l: { type: string }, i: number): CellKind => (l.type === 'PS' ? (i === 0 ? 'dur' : 'time') : 'extra');
 

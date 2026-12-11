@@ -1,9 +1,9 @@
-import { api } from '@/api';
+import { api, ApiError } from '@/api';
 import { useAuth } from '@/stores/auth';
 import { useRace } from '@/stores/race';
 import { useUi } from '@/stores/ui';
 import { fmtTime, fmtTimeSec, toLocalInput, fromLocalInput } from '@/utils/time';
-import { endLabel, legName } from '@/types';
+import { endLabel, legName, requiresDuelResult } from '@/types';
 
 /** Progress actions (with confirmation) */
 export function useRecord() {
@@ -11,10 +11,10 @@ export function useRecord() {
   const ui = useUi();
   const auth = useAuth();
 
-  async function post(action: string, teamId: number, legId: number, value?: string, at?: string | null) {
+  async function post(action: string, teamId: number, legId: number, value?: string, at?: string | null, proof?: { duelId: number }) {
     const ep = race.currentEpisode;
     if (!ep) throw new Error('未选择赛段');
-    const d = await api('/progress', { method: 'POST', body: { episodeId: ep.id, teamId, legId, action, value, at: at ?? undefined } });
+    const d = await api('/progress', { method: 'POST', body: { episodeId: ep.id, teamId, legId, action, value, at: at ?? undefined, ...proof } });
     await race.loadProgress();
     return d;
   }
@@ -32,14 +32,38 @@ export function useRecord() {
   async function complete(teamId: number, legId: number) {
     const team = race.teamById.get(teamId)?.label ?? '';
     const leg = race.legById.get(legId);
-    const label = leg ? endLabel(leg.type) : '完成';
-    const at = await pickTime(`记录${label}`, `「${team}」在「${leg ? legName(leg) : ''}」${label}。此操作会实时同步给所有幕后。`);
+    if (!leg || race.currentEpisode?.id !== leg.episode_id) return;
+    // Bind this click to the opponent that was visible before opening the time dialog.
+    const managed = requiresDuelResult(leg, race.progressOf(teamId, legId));
+    const state = race.duelState(teamId, leg);
+    const proof = state?.proof;
+    if (managed && !proof) {
+      ui.toast(state?.label ?? '还不能记录完成', 'error'); return;
+    }
+    const label = endLabel(leg.type);
+    const message = proof ? `「${team}」在「${legName(leg)}」胜出，通过本环节，对手继续等待下一队。` : `「${team}」在「${legName(leg)}」${label}。此操作会实时同步给所有幕后。`;
+    const at = await pickTime(proof ? '记录胜出并通过' : `记录${label}`, message);
     if (!at) return;
+    const current = race.legById.get(legId);
+    if (!current || race.currentEpisode?.id !== leg.episode_id || requiresDuelResult(current, race.progressOf(teamId, legId)) !== managed ||
+        (managed && race.duelState(teamId, current)?.proof?.duelId !== proof?.duelId)) {
+      ui.toast('对局或赛段已变动，请重新确认', 'error'); return;
+    }
     try {
-      const d = await post('complete', teamId, legId, undefined, at);
-      const f = leg?.type === 'PS' ? fmtTimeSec : fmtTime;
+      const d = await post('complete', teamId, legId, undefined, at, proof);
+      const f = leg.type === 'PS' ? fmtTimeSec : fmtTime;
       ui.toast(d.already ? `已有${label}记录：${f(d.progress.completed_at)}` : `${label}时间已记录：${f(d.progress.completed_at)}`);
-    } catch (e) { ui.error(e); }
+    } catch (e) {
+      ui.error(e);
+      if (e instanceof ApiError && e.status === 409 && race.currentEpisode?.id === leg.episode_id) await race.loadProgress().catch(ui.error);
+    }
+  }
+  async function arrive(teamId: number, legId: number) {
+    const leg = race.legById.get(legId);
+    if (!leg) return;
+    const at = await pickTime('记录到达', `「${race.teamById.get(teamId)?.label}」到达「${legName(leg)}」。`);
+    if (!at) return;
+    try { await post('arrive', teamId, legId, undefined, at); ui.toast('已记录到达'); } catch (e) { ui.error(e); }
   }
   /** Side quest: start = arrive, end = complete; the main leg's clock pauses meanwhile */
   async function branch(kind: 'start' | 'end', teamId: number, legId: number) {
@@ -60,5 +84,5 @@ export function useRecord() {
   async function setValue(action: 'detour' | 'roadblock' | 'ff' | 'note' | 'target', teamId: number, legId: number, value: string) {
     try { await post(action, teamId, legId, value); ui.toast('已保存'); } catch (e) { ui.error(e); }
   }
-  return { complete, branch, undo, setValue };
+  return { complete, arrive, branch, undo, setValue };
 }

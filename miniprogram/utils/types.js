@@ -29,4 +29,6 @@ const isDirectedTwist = (name) => ['uturn', 'yield', 'duel'].includes(twistKind(
 /** "已售 n · 剩 m" / "已售 n · 售罄" / "已售 n · 不限" */
 const stockText = (s) => `已售 ${s.sold} · ${s.remaining === null ? '不限' : s.remaining === 0 ? '售罄' : `剩 ${s.remaining}`}`;
 
-module.exports = { LEG_TYPE_LABEL, typeCode, endLabel, startLabel, legTypeLabel, legName, isTipItem, twistKind, isDirectedTwist, stockText };
+const hasDuelQueue = (leg) => leg.duel_wait_min != null && (leg.type === 'FO' || (leg.type === 'DT' && !!leg.dt_group_duel));
+const requiresDuelResult = (leg, p) => hasDuelQueue(leg) && !(leg.type === 'DT' && p && p.detour_choice === '回转');
+module.exports = { hasDuelQueue, requiresDuelResult, LEG_TYPE_LABEL, typeCode, endLabel, startLabel, legTypeLabel, legName, isTipItem, twistKind, isDirectedTwist, stockText };

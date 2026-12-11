@@ -50,6 +50,7 @@ function selectEventTables(eventId: number): Record<string, Row[]> {
     teams: all('SELECT * FROM teams WHERE event_id = ? ORDER BY id', eventId),
     assignments: all(`SELECT * FROM assignments WHERE episode_id IN (${ep}) ORDER BY id`, eventId),
     progress: all(`SELECT * FROM progress WHERE episode_id IN (${ep}) ORDER BY id`, eventId),
+    duel_waits: all(`SELECT * FROM duel_waits WHERE episode_id IN (${ep}) ORDER BY leg_id, group_key`, eventId),
     dt_duels: all(`SELECT * FROM dt_duels WHERE episode_id IN (${ep}) ORDER BY id`, eventId),
     penalties: all(`SELECT * FROM penalties WHERE episode_id IN (${ep}) ORDER BY id`, eventId),
     pitstop_results: all(`SELECT * FROM pitstop_results WHERE episode_id IN (${ep}) ORDER BY id`, eventId),
@@ -204,6 +205,10 @@ export function importEvent(d: Dump, me: AuthUser): { id: number; hash: string; 
       const epId = ref('episodes', m[1]), teamId = ref('teams', m[2]);
       return epId && teamId ? { ...r, event_id: evId, author_id: null, effect_id: ref('twist_effects', r.effect_id), audience: `follow:${epId}:${teamId}` } : null;
     });
+    for (const r of t('duel_waits')) {
+      run('INSERT INTO duel_waits(episode_id,leg_id,group_key,team_id,started_at,pass_at,passed_at,announcement_id) VALUES (?,?,?,?,?,?,?,?)',
+        ref('episodes', r.episode_id), ref('legs', r.leg_id), r.group_key, ref('teams', r.team_id), r.started_at, r.pass_at, r.passed_at ?? null, ref('announcements', r.announcement_id));
+    }
     relink('penalties', 'reverts_id', 'penalties');
     relink('currency_ledger', 'reverts_id', 'currency_ledger');
     relink('item_log', 'reverts_id', 'item_log');

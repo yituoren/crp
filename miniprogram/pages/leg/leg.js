@@ -85,8 +85,9 @@ Page({
     const cutoffs = (l.cutoffs || []).map((c) => ({ id: c.id, name: c.name, start: String(c.start_min), interval: String(c.interval_min), cost: c.cost ? String(c.cost) : '' }));
     this.savedCutoffs = JSON.stringify(cutoffs);
     this.savedGroupDuel = !!l.dt_group_duel;
+    this.savedDuelWait = l.duel_wait_min == null ? null : l.duel_wait_min;
     this.setData({
-      form: { type: l.type, name: l.name, description: l.description, address: l.address, map_url: l.map_url, clue_text: l.clue_text, judge_criteria: l.judge_criteria || '', open_time: l.open_time, close_time: l.close_time, detour_a: l.detour_a, detour_b: l.detour_b, dt_group_duel: this.savedGroupDuel, can_eliminate: !!l.can_eliminate, eliminate_count: l.eliminate_count ? String(l.eliminate_count) : '' },
+      form: { type: l.type, name: l.name, description: l.description, address: l.address, map_url: l.map_url, clue_text: l.clue_text, judge_criteria: l.judge_criteria || '', open_time: l.open_time, close_time: l.close_time, detour_a: l.detour_a, detour_b: l.detour_b, dt_group_duel: this.savedGroupDuel, duel_wait_min: this.savedDuelWait == null ? '' : String(this.savedDuelWait), can_eliminate: !!l.can_eliminate, eliminate_count: l.eliminate_count ? String(l.eliminate_count) : '' },
       typeIndex: Math.max(0, TYPES.indexOf(l.type)),
       cutoffs,
       shop: (l.shop || []).map((s) => ({ itemId: s.item_id, quantity: s.quantity === null ? '' : String(s.quantity), sold: s.sold, index: race.shopItems.findIndex((it) => it.id === s.item_id) })),
@@ -120,9 +121,17 @@ Page({
     const rows = this.data.shop.filter((r) => r.itemId !== '');
     if (rows.some((r) => r.quantity !== '' && !(Number.isInteger(Number(r.quantity)) && Number(r.quantity) >= 0))) { toast('商品数量必须是非负整数，留空表示不限'); return; }
     const shopItems = rows.map((r) => ({ item_id: r.itemId, quantity: r.quantity === '' ? null : Number(r.quantity) }));
-    const { dt_group_duel, ...fields } = f;
+    const { dt_group_duel, duel_wait_min, ...fields } = f;
     const body = Object.assign(fields, { eliminate_count: f.eliminate_count === '' ? '' : Number(f.eliminate_count) });
     if (f.type === 'DT' && this.data.editable && dt_group_duel !== this.savedGroupDuel) body.dt_group_duel = dt_group_duel;
+    if (this.data.editable && (f.type === 'FO' || (f.type === 'DT' && dt_group_duel))) {
+      const wait = duel_wait_min === '' ? null : Number(duel_wait_min);
+      const needsWait = this.savedDuelWait !== null || f.type !== this.data.leg.type || (f.type === 'DT' && !this.savedGroupDuel);
+      if ((wait === null && needsWait) || (wait !== null && (!Number.isSafeInteger(wait) || wait < 0))) {
+        toast('请填写末队等待时间（非负整数分钟）'); return;
+      }
+      if (wait !== this.savedDuelWait) body.duel_wait_min = wait;
+    }
     try {
       await api(`/legs/${this.legId}`, { method: 'PUT', body });
       if (this.data.cutoffEditable && JSON.stringify(this.data.cutoffs) !== this.savedCutoffs) await api(`/legs/${this.legId}/cutoffs`, { method: 'PUT', body: { items } });

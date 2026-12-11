@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue';
 import { api } from '@/api';
 import { useAuth } from './auth';
 import { useUi } from './ui';
-import { legName, type DtDuel, type ShopItem, type CutoffUse, type TwistEffect, type Cutoff, type Announcement, type Assignment, type Episode, type LedgerEntry, type Penalty, type PitstopRow, type Progress, type Team, type User, type ItemLogEntry } from '@/types';
+import { legName, hasDuelQueue, requiresDuelResult, type Leg, type DtDuel, type DuelQueue, type ShopItem, type CutoffUse, type TwistEffect, type Cutoff, type Announcement, type Assignment, type Episode, type LedgerEntry, type Penalty, type PitstopRow, type Progress, type Team, type User, type ItemLogEntry } from '@/types';
 
 
 export const useRace = defineStore('race', () => {
@@ -24,6 +24,29 @@ export const useRace = defineStore('race', () => {
   const cutoffUses = ref<CutoffUse[]>([]);
   const effects = ref<TwistEffect[]>([]);
   const dtDuels = ref<DtDuel[]>([]);
+  const duelQueues = ref<DuelQueue[]>([]);
+  function duelState(teamId: number, leg: Leg): { label: string; proof?: { duelId: number } } | null {
+    const p = progressOf(teamId, leg.id);
+    if (!requiresDuelResult(leg, p) || !p?.arrived_at) return null;
+    if (p.completed_at) {
+      const won = dtDuels.value.some(d => d.queued && d.leg_id === leg.id && d.winner_team_id === teamId);
+      return { label: won ? '已对抗通过' : '已通过' };
+    }
+    if (currentEpisode.value?.status !== 'running' || stoppedLabel(teamId, leg.id)) return null;
+    const match = dtDuels.value.find(d => d.queued && d.leg_id === leg.id && d.winner_team_id === null && (d.team_a_id === teamId || d.team_b_id === teamId));
+    if (match) {
+      const rival = match.team_a_id === teamId ? match.team_b_id : match.team_a_id;
+      return { label: '对抗中 · ' + (teamById.value.get(rival)?.label ?? '对手'), proof: { duelId: match.id } };
+    }
+    const q = duelQueues.value.find(q => q.leg_id === leg.id && q.last_team_id === teamId);
+    if (q?.pass_at) {
+      const sec = Math.ceil((Date.parse(q.pass_at) - auth.nowMs) / 1000);
+      if (sec <= 0) return { label: '末队等待自动通过' };
+      return { label: `末队等待 ${Math.floor(sec / 60)} 分 ${sec % 60} 秒` };
+    }
+    if (leg.type === 'DT' && !p.detour_choice) return { label: '待选绕道' };
+    return { label: '等待对手' };
+  }
   /** Twist effects that delayed the start of a team's leg (missile / 让路 / 让行), in the order they ran */
   const effectsOn = (teamId: number, legId: number) => effects.value.filter((e) => e.status === 'hit' && e.mode === 'delay_start' && e.target_team_id === teamId && e.leg_id === legId).sort((a, b) => (a.wait_from ?? '').localeCompare(b.wait_from ?? ''));
   /** The last of them (its end is when the team may start) */
@@ -264,7 +287,7 @@ export const useRace = defineStore('race', () => {
       const l = ep.legs[i]!;
       const p = progressOf(teamId, l.id);
       if (l.type === 'FF' && p?.ff_result === 'success') return null;
-      if (!MANDATORY_TYPES.has(l.type)) continue;
+      if (!MANDATORY_TYPES.has(l.type) && !hasDuelQueue(l)) continue;
       if (!p?.completed_at) missing.push(legName(l));
     }
     return missing.length ? `先完成：${missing.join('、')}` : null;
@@ -336,7 +359,7 @@ export const useRace = defineStore('race', () => {
     const d = await api(`/episodes/${id}/progress`);
     if (currentEpisode.value?.id !== id || request < lastAppliedProgress) return;
     lastAppliedProgress = request;
-    dtDuels.value = d.dtDuels ?? [];
+    dtDuels.value = d.dtDuels ?? []; duelQueues.value = d.duelQueues ?? [];
     progress.value = d.progress; penalties.value = d.penalties; pitstop.value = d.pitstop; cutoffUses.value = d.cutoffUses ?? []; effects.value = d.effects ?? [];
   }
   async function loadLedger() {
@@ -359,7 +382,7 @@ export const useRace = defineStore('race', () => {
     lastAppliedProgress = ++progressRequest;
     loaded.value = false;
     episodes.value = []; teams.value = []; users.value = []; announcements.value = [];
-    assignments.value = []; progress.value = []; dtDuels.value = []; effects.value = []; penalties.value = []; pitstop.value = []; ledger.value = [];
+    assignments.value = []; progress.value = []; dtDuels.value = []; duelQueues.value = []; effects.value = []; penalties.value = []; pitstop.value = []; ledger.value = [];
     lastReadId.value = 0;
     currentEpisodeId.value = Number(localStorage.getItem(epKey()) ?? 0) || 0;
   }
@@ -385,7 +408,7 @@ export const useRace = defineStore('race', () => {
   }
 
   return {
-    episodes, teams, users, announcements, shopItems, loadShopItems, unreadAnnouncements, markAnnouncementsRead, popupAnnouncements, dismissPopup, effects, effectsOn, effectOn, uturnOn, answerTwist, waitingUntil, waitLabel, statusIn, stoppedLabel, taskStart, startDelayed, legPenalty, currentEpisodeId, currentEpisode, assignments, progress, dtDuels, penalties, pitstop, ledger, loaded,
+    episodes, teams, users, announcements, shopItems, loadShopItems, unreadAnnouncements, markAnnouncementsRead, popupAnnouncements, dismissPopup, effects, effectsOn, effectOn, uturnOn, answerTwist, waitingUntil, waitLabel, statusIn, stoppedLabel, taskStart, startDelayed, legPenalty, currentEpisodeId, currentEpisode, assignments, progress, dtDuels, duelQueues, duelState, penalties, pitstop, ledger, loaded,
     aliveTeams, myAssignment, teamById, legById, lastEpisodeId, isLastEpisode, progressOf, isLocked, teamLocked, lockReason, structureEditable, cutoffUses, cutoffUseCount, cutoffReadyAt, parentOf, branchOf, branchLocked, canRecord, canEdit, canAdjustCurrency, canAdjustCurrencyFor, currencyLegIds, canManagePenalty, canManagePenaltyFor, canRevert, canEliminate, episodePending, episodeFinished, canUploadTo, blockReason, extraMissing, memberOptions,
     loadAll, reset, loadEpisodes, loadTeams, loadUsers, loadAnnouncements, loadAssignments, loadProgress, loadLedger, loadItemLog, itemLog, selectEpisode, invalidate,
   };

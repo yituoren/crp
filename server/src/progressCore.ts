@@ -64,6 +64,20 @@ export function upsertProgress(episodeId: number, teamId: number, legId: number,
   );
 }
 
+export function branchLegOf(leg: { id: number; episode_id: number; sort: number; type: string }) {
+  if (leg.type === 'SQ') return null;
+  const next = get<{ id: number; type: string }>('SELECT id, type FROM legs WHERE episode_id = ? AND sort > ? ORDER BY sort, id LIMIT 1', leg.episode_id, leg.sort);
+  return next?.type === 'SQ' ? next : null;
+}
+/** After undoing a completion: clear the next leg's start time if it was only chained from this one */
+export function unchainAfterUndo(episodeId: number, teamId: number, sort: number, oldEnd: string, userId: number, legType = '') {
+  if (legType === 'SQ') return;
+  const nextLeg = get("SELECT id FROM legs WHERE episode_id = ? AND sort > ? AND type != 'SQ' ORDER BY sort, id LIMIT 1", episodeId, sort);
+  if (!nextLeg) return;
+  const np = get('SELECT * FROM progress WHERE episode_id = ? AND team_id = ? AND leg_id = ?', episodeId, teamId, nextLeg.id);
+  if (np && !np.completed_at && np.arrived_at === chainedStart(episodeId, teamId, nextLeg.id, oldEnd, false)) upsertProgress(episodeId, teamId, nextLeg.id, { ...np, arrived_at: null }, userId);
+}
+
 /** Task start on a leg: its start time (after any twist wait) + the penalties waited out there (sudden death) */
 export function taskStartMs(p: { arrived_at?: string | null; settle_min?: number | null } | null | undefined): number | null {
   return p?.arrived_at ? new Date(p.arrived_at).getTime() + (p.settle_min ?? 0) * 60000 : null;

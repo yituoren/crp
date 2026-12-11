@@ -16,7 +16,7 @@ import CurrentLegCard from '@/components/CurrentLegCard.vue';
 import BagCard from '@/components/BagCard.vue';
 import ProgressEditModal from '@/components/ProgressEditModal.vue';
 import { type Leg, type Progress, legName, stockText } from '@/types';
-import { endLabel, hasStart } from '@/types';
+import { endLabel, hasStart, requiresDuelResult } from '@/types';
 import { fmtMoney, moneyUnit, moneyMode } from '@/utils/money';
 
 const auth = useAuth();
@@ -49,11 +49,13 @@ const legRows = computed(() => {
   if (!ep.value || !myTeam.value) return [];
   return ep.value.legs.map((leg) => {
     const p = race.progressOf(myTeam.value!.id, leg.id);
-    const block = race.blockReason(myTeam.value!.id, leg.id) ?? race.extraMissing(leg, p, myTeam.value!.id);
+    const duel = race.duelState(myTeam.value!.id, leg);
+    const arriving = requiresDuelResult(leg, p) && !p?.arrived_at;
+    const block = race.blockReason(myTeam.value!.id, leg.id) ?? (arriving ? null : race.extraMissing(leg, p, myTeam.value!.id)) ?? (duel && !duel.proof ? duel.label : null);
     const isBranch = leg.type === 'SQ';
     const locked = (race.isLocked(myTeam.value!.id, leg.id) && !auth.isAdmin) || (isBranch && race.branchLocked(myTeam.value!.id, leg.id) && !p?.completed_at && !auth.isAdmin);
-    const state = locked ? '-' : !p?.completed_at && race.stoppedLabel(myTeam.value!.id, leg.id) ? race.stoppedLabel(myTeam.value!.id, leg.id)! : isBranch ? (p?.completed_at ? '已完成' : p?.arrived_at ? '进行中' : '未进入') : p?.completed_at ? `已${endLabel(leg.type)}` : race.waitingUntil(myTeam.value!.id, leg.id) ? '等待中' : hasStart(leg.type) ? (p?.arrived_at ? '进行中' : '未开始') : '未出发';
-    return { leg, p, label: endLabel(leg.type), block, locked, isBranch, state };
+    const state = locked ? '-' : !p?.completed_at && race.stoppedLabel(myTeam.value!.id, leg.id) ? race.stoppedLabel(myTeam.value!.id, leg.id)! : isBranch ? (p?.completed_at ? '已完成' : p?.arrived_at ? '进行中' : '未进入') : p?.completed_at ? `已${endLabel(leg.type)}` : race.waitingUntil(myTeam.value!.id, leg.id) ? '等待中' : (duel?.label ?? (hasStart(leg.type) ? (p?.arrived_at ? '进行中' : '未开始') : '未出发'));
+    return { leg, p, label: endLabel(leg.type), block, locked, isBranch, arriving, state };
   });
 });
 
@@ -76,7 +78,7 @@ const legRows = computed(() => {
         <table v-mobile-table class="table record-table">
           <thead><tr><th class="col-first">环节</th><th class="col-status">状态</th><th class="col-time">开始</th><th class="col-time">结束</th><th class="col-extra c">记录信息</th><th class="col-action c">操作</th></tr></thead>
           <tbody>
-            <tr v-for="{ leg, p, label, block, state, locked, isBranch } in legRows" :key="leg.id">
+            <tr v-for="{ leg, p, label, block, state, locked, isBranch, arriving } in legRows" :key="leg.id">
               <td><LegTag :type="leg.type" /> <router-link :to="{ name: 'leg', params: { episodeId: ep!.id, legId: leg.id } }">{{ legName(leg) }}</router-link></td>
               <td>{{ state }}</td>
               <td><span class="record-time" :class="{ 'record-hit': race.startDelayed(myTeam!.id, leg.id) }">{{ hasStart(leg.type) ? fmtTime(race.taskStart(myTeam!.id, leg.id)) : '-' }}</span></td>
@@ -96,7 +98,8 @@ const legRows = computed(() => {
                 </template>
                 <template v-else>
                   <div class="flex" style="gap: 6px; flex-wrap: nowrap">
-                    <button v-if="!p?.completed_at" class="btn btn-sm btn-slot" :disabled="!!block" :title="block ?? ''" @click="rec.complete(myTeam!.id, leg.id)">记录{{ label }}</button>
+                    <button v-if="arriving" class="btn btn-sm btn-slot" :disabled="!!block" :title="block ?? ''" @click="rec.arrive(myTeam!.id, leg.id)">记录到达</button>
+                    <button v-else-if="!p?.completed_at" class="btn btn-sm btn-slot" :disabled="!!block" :title="block ?? ''" @click="rec.complete(myTeam!.id, leg.id)">记录{{ label }}</button>
                     <button v-else class="btn btn-text btn-sm btn-slot" @click="editing = { leg, progress: p }">修改记录</button>
                   </div>
                 </template>

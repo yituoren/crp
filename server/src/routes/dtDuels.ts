@@ -1,25 +1,15 @@
-// Head-to-head results judged by a DT's station. They are independent of twist cards and team timing.
+// Manual DT matches from legs without a queue; queued rounds are decided by the follow reporting completion.
 import { Hono, type Context } from 'hono';
 import { canManageStationLeg, isAdminRole, type Env } from '../auth.js';
 import { all, get, run, tx } from '../db.js';
 import { audit, bad, body, forbidden, HttpError, intParam, notFound, notify } from '../util.js';
 import { legInEvent } from './episodes.js';
+import type { DuelRow } from '../duelQueue.js';
 
 export const dtDuelRoutes = new Hono<Env>();
 
-interface DtDuel {
-  id: number;
-  episode_id: number;
-  leg_id: number;
-  group_key: 'A' | 'B';
-  group_label: string;
-  team_a_id: number;
-  team_b_id: number;
-  winner_team_id: number | null;
-}
-
 export function listDtDuels(episodeId: number) {
-  return all<DtDuel>('SELECT * FROM dt_duels WHERE episode_id = ? ORDER BY id DESC', episodeId);
+  return all<DuelRow>('SELECT * FROM dt_duels WHERE episode_id = ? ORDER BY id DESC', episodeId);
 }
 
 function editableLeg(c: Context<Env>) {
@@ -32,7 +22,7 @@ function editableLeg(c: Context<Env>) {
 }
 
 function duelOnLeg(c: Context<Env>, legId: number) {
-  const duel = get<DtDuel>('SELECT * FROM dt_duels WHERE leg_id = ? AND id = ?', legId, intParam(c, 'duelId'));
+  const duel = get<DuelRow>('SELECT * FROM dt_duels WHERE leg_id = ? AND id = ?', legId, intParam(c, 'duelId'));
   if (!duel) throw notFound('本环节没有这场对决');
   return duel;
 }
@@ -57,10 +47,11 @@ dtDuelRoutes.post('/legs/:id/dt-duels', async (c) => {
   const { teamAId, teamBId } = await body(c) ?? {};
   if (![teamAId, teamBId].every(id => Number.isSafeInteger(id) && id > 0) || teamAId === teamBId) throw bad('请选择两支不同队伍');
   const leg = editableLeg(c);
+  if (leg.duel_wait_min !== null) throw bad('对局由到达顺序自动安排');
   if (leg.type !== 'DT' || !leg.dt_group_duel) throw bad('本环节未启用组内对决');
   const id = tx(() => {
     const group = sameGroup(leg, teamAId, teamBId, true);
-    const busy = get<DtDuel>(
+    const busy = get<DuelRow>(
       `SELECT * FROM dt_duels WHERE leg_id = ? AND winner_team_id IS NULL
        AND (team_a_id IN (?, ?) OR team_b_id IN (?, ?)) LIMIT 1`, leg.id, teamAId, teamBId, teamAId, teamBId);
     if (busy) {
@@ -86,6 +77,7 @@ dtDuelRoutes.put('/legs/:id/dt-duels/:duelId', async (c) => {
   const leg = editableLeg(c);
   tx(() => {
     const duel = duelOnLeg(c, leg.id);
+    if (duel.queued) throw bad('请由跟队记录本队完成，改判请由主办先撤销完成记录');
     if (winnerTeamId !== duel.team_a_id && winnerTeamId !== duel.team_b_id) throw bad('胜方必须是本场对决的其中一队');
     if (winnerTeamId === duel.winner_team_id) return;
     if (previousWinnerTeamId !== duel.winner_team_id) throw new HttpError(409, '胜方已变动，请刷新后再确认');
@@ -104,6 +96,7 @@ dtDuelRoutes.delete('/legs/:id/dt-duels/:duelId', (c) => {
   const leg = editableLeg(c);
   tx(() => {
     const duel = duelOnLeg(c, leg.id);
+    if (duel.queued) throw bad('自动对局根据到达和完成记录生成，如需更正请修改对应的进度记录');
     run('DELETE FROM dt_duels WHERE id = ?', duel.id);
     audit(c.get('user'), 'delete', 'dt_duel', duel.id, duel);
   });

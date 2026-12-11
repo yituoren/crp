@@ -78,7 +78,11 @@
           <view class="form-group"><view class="label">选项 B</view><input value="{{form.detour_b}}" data-field="detour_b" bindinput="onField" /></view>
         </view>
         <check-box checked="{{form.dt_group_duel}}" disabled="{{!editable}}" label="启用组内对决" bind:change="onGroupDuel" />
-        <view class="text-xs text-gray">主办或本站点人员可安排选择同一选项的两队对决，并记录胜方。</view>
+      </view>
+
+      <view wx:if="{{form.type === 'FO' || (form.type === 'DT' && form.dt_group_duel)}}" class="lg-sec">
+        <view class="form-group"><view class="label">末队等待时间（分钟）</view><input type="number" value="{{form.duel_wait_min}}" data-field="duel_wait_min" disabled="{{!editable}}" bindinput="onField" placeholder="填写整分钟" /></view>
+        <view class="text-xs text-gray">设置后按到达顺序对决，胜方跟队点「记录完成」，败方等待下一队。{{form.type === 'DT' ? 'A、B 两组各自排队。' : ''}}确定没有后续对手时开始计时，到时自动通过并提醒跟队，填 0 则立即通过。</view>
       </view>
 
       <view class="lg-sec">

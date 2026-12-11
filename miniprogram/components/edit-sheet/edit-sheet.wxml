@@ -7,9 +7,11 @@
       <dt-field value="{{form.arrivedAt}}" clearable data-field="arrivedAt" bind:change="setTime" />
     </view>
     <view class="es-field">
-      <view class="es-label">{{label}}时间<text class="text-gray es-hint">（留空 = 未{{label}}；改动会同步为下一环节的开始时间）</text></view>
-      <dt-field value="{{form.completedAt}}" clearable data-field="completedAt" bind:change="setTime" />
+      <view class="es-label">{{label}}时间<text wx:if="{{!managed}}" class="text-gray es-hint">（留空 = 未{{label}}；改动会同步为下一环节的开始时间）</text></view>
+      <text wx:if="{{managed}}">{{completionTime}}</text>
+      <dt-field wx:else value="{{form.completedAt}}" clearable data-field="completedAt" bind:change="setTime" />
     </view>
+    <button wx:if="{{canUndo}}" class="btn btn-sm btn-text btn-text-danger" bindtap="undoCompletion">撤销完成记录</button>
     <view wx:if="{{type === 'UT' || type === 'YD' || type === 'Union'}}" class="es-field">
       <view class="es-label">{{type === 'Union' ? '合作队伍' : '施加对象'}}</view>
       <picker range="{{targetOptions}}" value="{{targetIndex < 0 ? 0 : targetIndex}}" bindchange="pickTarget"><view class="es-select">{{targetOptions[targetIndex]}}<icon-m name="expand_more" size="18" color="#444746" /></view></picker>

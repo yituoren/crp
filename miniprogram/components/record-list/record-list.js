@@ -5,7 +5,7 @@
 const race = require('../../utils/race');
 const auth = require('../../utils/auth');
 const { onTick } = require('../../utils/ticker');
-const { legName, endLabel, startLabel } = require('../../utils/types');
+const { legName, endLabel, startLabel, requiresDuelResult } = require('../../utils/types');
 const { fmtTime, fmtTimeSec } = require('../../utils/time');
 const record = require('../../utils/record');
 const { editRecord, toast } = require('../../utils/dialogs');
@@ -47,8 +47,10 @@ Component({
       const can = !locked && (perTeam ? true : race.canRecord(team.id, leg.id));
       const edit = !locked && (perTeam ? true : race.canEdit(team.id));
       const stop = !(p && p.completed_at) ? race.stoppedLabel(team.id, leg.id) : null;
+      const duel = race.duelState(team.id, leg);
+      const managed = requiresDuelResult(leg, p);
       const state = locked ? '-' : stop || (isBranch ? (p && p.completed_at ? '已完成' : p && p.arrived_at ? '进行中' : '未进入')
-        : p && p.completed_at ? `已${label}` : race.waitingUntil(team.id, leg.id) ? '等待中' : p && p.arrived_at ? '进行中' : '未开始');
+        : p && p.completed_at ? `已${label}` : race.waitingUntil(team.id, leg.id) ? '等待中' : duel ? duel.label : p && p.arrived_at ? '进行中' : '未开始');
       const block = race.blockReason(team.id, leg.id);
       const reason = block || race.extraMissing(leg, p, team.id);
       let action = null;
@@ -56,7 +58,9 @@ Component({
       else if (frozen) action = { type: 'locked', label: '已锁定', reason: race.lockReason(team.id) };
       else if (can && isBranch) action = !(p && p.arrived_at) ? { type: 'branchStart', label: '开始支线', disabled: !!block, reason: block }
         : !p.completed_at ? { type: 'branchEnd', label: '结束支线', success: true } : { type: 'edit', label: '修改记录', text: true };
-      else if (can) action = !(p && p.completed_at) ? { type: 'complete', label: `记录${label}`, disabled: !!reason, reason } : { type: 'edit', label: '修改记录', text: true };
+      else if (can && managed && !(p && p.completed_at)) {
+        if (duel && duel.duelId) action = { type: 'complete', label: '记录胜出并通过', disabled: !!reason, reason };
+      } else if (can) action = !(p && p.completed_at) ? { type: 'complete', label: `记录${label}`, disabled: !!reason, reason } : { type: 'edit', label: '修改记录', text: true };
       else if (edit && p && p.completed_at) action = { type: 'edit', label: '修改记录', text: true };
       const ex = extraOf(leg, team, p);
       let extra = null;

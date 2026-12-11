@@ -2,7 +2,7 @@
 // Pages subscribe and re-render their view models when it changes (mini programs have no Vue reactivity).
 const { api } = require('./api');
 const auth = require('./auth');
-const { legName } = require('./types');
+const { legName, hasDuelQueue, requiresDuelResult } = require('./types');
 const { fmtTime } = require('./time');
 
 const MANDATORY_TYPES = new Set(['SL', 'RI', 'TI', 'DT', 'RB', 'Union', 'Shuffle', 'Trap', 'PS']);
@@ -10,7 +10,7 @@ const ACK_KEY = 'crp.ackedDepartureNotices';
 
 const race = {
   episodes: [], teams: [], users: [], announcements: [], shopItems: [],
-  currentEpisodeId: 0, assignments: [], progress: [], dtDuels: [], penalties: [], pitstop: [], ledger: [], itemLog: [], cutoffUses: [], effects: [],
+  currentEpisodeId: 0, assignments: [], progress: [], dtDuels: [], duelQueues: [], penalties: [], pitstop: [], ledger: [], itemLog: [], cutoffUses: [], effects: [],
   lastReadId: 0, loaded: false,
   // derived indexes, rebuilt after loads
   teamById: new Map(), legById: new Map(), legOrderIndex: new Map(),
@@ -43,6 +43,29 @@ race.myAssignment = () => race.assignments.find((a) => a.user_id === (auth.user 
 race.lastEpisodeId = () => (race.episodes.length ? race.episodes[race.episodes.length - 1].id : 0);
 race.isLastEpisode = (episodeId) => (episodeId || (race.currentEpisode() || {}).id) === race.lastEpisodeId();
 race.progressOf = (teamId, legId) => race.progress.find((p) => p.team_id === teamId && p.leg_id === legId) || null;
+
+/** Active queue state for one team's leg. Only a current match gives a follow a completion token. */
+race.duelState = (teamId, leg) => {
+  const p = race.progressOf(teamId, leg.id);
+  if (!requiresDuelResult(leg, p) || !p || !p.arrived_at) return null;
+  if (p.completed_at) {
+    const won = race.dtDuels.some((d) => d.queued && d.leg_id === leg.id && d.winner_team_id === teamId);
+    return { label: won ? '已对抗通过' : '已通过' };
+  }
+  if ((race.currentEpisode() || {}).status !== 'running' || race.stoppedLabel(teamId, leg.id)) return null;
+  const match = race.dtDuels.find((d) => d.queued && d.leg_id === leg.id && d.winner_team_id === null && (d.team_a_id === teamId || d.team_b_id === teamId));
+  if (match) {
+    const rivalId = match.team_a_id === teamId ? match.team_b_id : match.team_a_id;
+    return { label: '对抗中 · ' + ((race.teamById.get(rivalId) || {}).label || '对手'), duelId: match.id };
+  }
+  const wait = race.duelQueues.find((q) => q.leg_id === leg.id && q.last_team_id === teamId);
+  if (wait && wait.pass_at) {
+    const sec = Math.ceil((Date.parse(wait.pass_at) - auth.nowMs) / 1000);
+    return { label: sec > 0 ? `末队等待 ${Math.floor(sec / 60)} 分 ${sec % 60} 秒` : '等待自动通过' };
+  }
+  if (leg.type === 'DT' && !p.detour_choice) return { label: '待选绕道' };
+  return { label: '等待对手' };
+};
 
 // ---------- twist effects, waits and settlement ----------
 /** Twist effects that delayed the start of a team's leg (missile / 让路 / 让行), in the order they ran */
@@ -256,7 +279,7 @@ race.blockReason = (teamId, legId) => {
     const l = ep.legs[i];
     const p = race.progressOf(teamId, l.id);
     if (l.type === 'FF' && p && p.ff_result === 'success') return null;
-    if (!MANDATORY_TYPES.has(l.type)) continue;
+    if (!MANDATORY_TYPES.has(l.type) && !hasDuelQueue(l)) continue;
     if (!p || !p.completed_at) missing.push(legName(l));
   }
   return missing.length ? `先完成：${missing.join('、')}` : null;
@@ -333,7 +356,7 @@ race.loadProgress = async () => {
   const d = await api(`/episodes/${ep.id}/progress`);
   if (request < lastAppliedProgress || ep.id !== (race.currentEpisode() || {}).id) return;
   lastAppliedProgress = request;
-  Object.assign(race, { progress: d.progress, dtDuels: d.dtDuels || [], penalties: d.penalties, pitstop: d.pitstop, cutoffUses: d.cutoffUses || [], effects: d.effects || [] });
+  Object.assign(race, { progress: d.progress, dtDuels: d.dtDuels || [], duelQueues: d.duelQueues || [], penalties: d.penalties, pitstop: d.pitstop, cutoffUses: d.cutoffUses || [], effects: d.effects || [] });
   changed();
 };
 race.loadLedger = async () => {
@@ -352,7 +375,7 @@ race.loadAll = async () => {
 /** Entering another event: clear the previous one */
 race.reset = () => {
   lastAppliedProgress = ++progressRequest;
-  Object.assign(race, { loaded: false, episodes: [], teams: [], users: [], announcements: [], assignments: [], progress: [], dtDuels: [], effects: [], penalties: [], pitstop: [], ledger: [], itemLog: [], cutoffUses: [], lastReadId: 0 });
+  Object.assign(race, { loaded: false, episodes: [], teams: [], users: [], announcements: [], assignments: [], progress: [], dtDuels: [], duelQueues: [], effects: [], penalties: [], pitstop: [], ledger: [], itemLog: [], cutoffUses: [], lastReadId: 0 });
   race.currentEpisodeId = Number(wx.getStorageSync(epKey()) || 0);
   rebuild();
 };

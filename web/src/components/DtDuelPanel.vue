@@ -4,7 +4,7 @@ import { api } from '@/api';
 import { useAuth } from '@/stores/auth';
 import { useRace } from '@/stores/race';
 import { useUi } from '@/stores/ui';
-import type { DtDuel, Leg } from '@/types';
+import { hasDuelQueue, type DtDuel, type Leg } from '@/types';
 
 const props = defineProps<{ leg: Leg }>();
 const race = useRace();
@@ -13,7 +13,14 @@ const ui = useUi();
 const teamAId = ref<number | null>(null);
 const teamBId = ref<number | null>(null);
 const busy = ref(false);
-const enabled = computed(() => props.leg.type === 'DT' && !!props.leg.dt_group_duel);
+const automatic = computed(() => hasDuelQueue(props.leg));
+const manual = computed(() => !automatic.value && props.leg.type === 'DT' && !!props.leg.dt_group_duel);
+const queues = computed(() => race.duelQueues.filter(q => q.leg_id === props.leg.id));
+const groupName = (key: string, label: string) => key === 'FO' ? '对抗' : key === label ? key + ' 组' : key + ' 组 · ' + label;
+function waitRemaining(at: string) {
+  const sec = Math.max(0, Math.ceil((Date.parse(at) - auth.nowMs) / 1000));
+  return sec ? `剩余 ${Math.floor(sec / 60)} 分 ${sec % 60} 秒` : '等待自动通过';
+}
 const duels = computed(() => race.dtDuels.filter(d => d.leg_id === props.leg.id));
 const canManage = computed(() => {
   if (race.currentEpisode?.id !== props.leg.episode_id) return false;
@@ -64,9 +71,17 @@ async function remove(d: DtDuel) {
 </script>
 
 <template>
-  <section v-if="enabled || duels.length" class="card">
-    <div class="card-header">组内对决</div>
-    <div v-if="enabled && canManage" class="mb-2">
+  <section v-if="automatic || manual || duels.length" class="card">
+    <div class="card-header">{{ leg.type === 'FO' ? '对抗' : '组内对决' }}</div>
+    <template v-if="automatic">
+      <p class="text-sm text-gray">胜方通过，败方等待下一队。末队等待 {{ leg.duel_wait_min }} 分钟后自动通过。</p>
+      <div v-for="q in queues" :key="q.group_key" class="queue">
+        <strong>{{ groupName(q.group_key, q.group_label) }}</strong>
+        <div v-if="q.pass_at && q.last_team_id" class="text-sm">末队 {{ teamLabel(q.last_team_id) }} · {{ waitRemaining(q.pass_at) }}</div>
+        <div v-else class="text-sm text-gray">{{ q.team_ids.length ? '等待出场：' + q.team_ids.map(teamLabel).join('、') : '暂无排队队伍' }}</div>
+      </div>
+    </template>
+    <div v-if="manual && canManage" class="mb-2">
       <div class="flex">
         <MSelect :model-value="first?.value" outlined placeholder="选择队伍" :options="candidates" :disabled="busy"
           @update:model-value="teamAId = Number($event); teamBId = null" />
@@ -81,11 +96,11 @@ async function remove(d: DtDuel) {
     <ul v-else class="dt-duels">
       <li v-for="d in duels" :key="d.id" class="flex-between">
         <div>
-          <div class="text-xs text-gray">{{ d.group_key }} 组 · {{ d.group_label }}</div>
+          <div class="text-xs text-gray">{{ groupName(d.group_key, d.group_label) }}</div>
           <strong>{{ teamLabel(d.team_a_id) }} 对 {{ teamLabel(d.team_b_id) }}</strong>
-          <div class="text-sm">{{ d.winner_team_id === null ? '待记录胜方' : `胜方：${teamLabel(d.winner_team_id)}` }}</div>
+          <div class="text-sm">{{ d.winner_team_id === null ? (d.queued ? '对抗中' : '待记录胜方') : `胜方：${teamLabel(d.winner_team_id)}` }}</div>
         </div>
-        <div v-if="canManage" class="flex">
+        <div v-if="canManage && !d.queued" class="flex">
           <MSelect :model-value="null" sm :placeholder="d.winner_team_id === null ? '记录胜方' : '更正胜方'" :disabled="busy"
             :options="[d.team_a_id, d.team_b_id].map(id => ({ value: id, label: teamLabel(id) }))" @update:model-value="recordWinner(d, Number($event))" />
           <button class="btn btn-sm btn-text btn-text-danger" :disabled="busy" @click="remove(d)">撤销</button>
@@ -96,6 +111,7 @@ async function remove(d: DtDuel) {
 </template>
 
 <style scoped>
+.queue { margin: 10px 0; }
 .dt-duels { list-style: none; padding: 0; margin: 0; }
 .dt-duels > li { padding: 8px 0; }
 .dt-duels > li + li { border-top: 1px solid var(--gray-200); }

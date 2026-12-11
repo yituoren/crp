@@ -4,7 +4,7 @@ import { useAuth } from '@/stores/auth';
 import { useRace } from '@/stores/race';
 import { useRecord } from '@/composables/record';
 import { fmtTime, fmtTimeSec } from '@/utils/time';
-import { endLabel, startLabel, hasStart, type Leg, type Progress, type Team } from '@/types';
+import { endLabel, startLabel, hasStart, requiresDuelResult, type Leg, type Progress, type Team } from '@/types';
 import TeamStatus from './TeamStatus.vue';
 import ProgressEditModal from './ProgressEditModal.vue';
 
@@ -30,7 +30,10 @@ const withStart = computed(() => hasStart(props.leg.type));
 const isBranch = computed(() => props.leg.type === 'SQ');
 const stateOf = (p: Progress | null) => (isBranch.value ? (p?.completed_at ? '已完成' : p?.arrived_at ? '进行中' : '未进入') : p?.completed_at ? `已${label.value}` : withStart.value && p?.arrived_at ? '进行中' : withStart.value ? '未开始' : `未${label.value}`);
 /** Why the record button is disabled: out of order / extra info missing */
-const disabledReason = (p: Progress | null, block: string | null, teamId: number) => block ?? race.extraMissing(props.leg, p, teamId);
+const disabledReason = (p: Progress | null, block: string | null, teamId: number) => {
+  const state = race.duelState(teamId, props.leg);
+  return block ?? race.extraMissing(props.leg, p, teamId) ?? (state && !state.proof ? state.label : null);
+};
 
 function detourOptions(): string[] {
   const l = props.leg;
@@ -55,7 +58,7 @@ function detourOptions(): string[] {
       <tbody>
         <tr v-for="{ team, p, can, edit, block, locked } in rows" :key="team.id" :style="team.status !== 'alive' ? 'opacity:.55' : ''">
           <td><strong>{{ team.label }}</strong> <TeamStatus v-if="team.status !== 'alive'" :status="team.status" /></td>
-          <td>{{ locked ? '-' : !p?.completed_at && race.stoppedLabel(team.id, leg.id) ? race.stoppedLabel(team.id, leg.id) : race.waitingUntil(team.id, leg.id) ? '等待中' : stateOf(p) }}</td>
+          <td>{{ locked ? '-' : !p?.completed_at && race.stoppedLabel(team.id, leg.id) ? race.stoppedLabel(team.id, leg.id) : race.waitingUntil(team.id, leg.id) ? '等待中' : race.duelState(team.id, leg)?.label ?? stateOf(p) }}</td>
           <td v-if="withStart"><span class="record-time" :class="{ 'record-hit': race.startDelayed(team.id, leg.id) }">{{ fmtTime(race.taskStart(team.id, leg.id)) }}</span></td>
           <td><span class="record-time" :class="{ 'record-hit': !!race.uturnOn(team.id, leg.id) }">{{ leg.type === 'PS' ? fmtTimeSec(p?.completed_at) : fmtTime(p?.completed_at) }}</span></td>
           <td v-if="showTarget" class="c">
@@ -86,7 +89,8 @@ function detourOptions(): string[] {
                 <button v-else class="btn btn-text btn-sm btn-slot" @click="editing = { team, progress: p }">修改记录</button>
               </template>
               <template v-else-if="can">
-                <button v-if="!p?.completed_at" class="btn btn-sm btn-slot" :disabled="!!disabledReason(p, block, team.id)" :title="disabledReason(p, block, team.id) ?? ''" @click="rec.complete(team.id, leg.id)">记录{{ label }}</button>
+                <button v-if="requiresDuelResult(leg, p) && !p?.arrived_at" class="btn btn-sm btn-slot" :disabled="!!block" :title="block ?? ''" @click="rec.arrive(team.id, leg.id)">记录到达</button>
+                <button v-else-if="!p?.completed_at" class="btn btn-sm btn-slot" :disabled="!!disabledReason(p, block, team.id)" :title="disabledReason(p, block, team.id) ?? ''" @click="rec.complete(team.id, leg.id)">记录{{ label }}</button>
                 <button v-else class="btn btn-text btn-sm btn-slot" @click="editing = { team, progress: p }">修改记录</button>
               </template>
               <template v-else-if="edit && p?.completed_at">

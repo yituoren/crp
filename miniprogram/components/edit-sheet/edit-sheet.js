@@ -2,18 +2,23 @@
 // open({ leg, team, progress }) shows it; empty times mean "not started" / "not finished".
 const { api } = require('../../utils/api');
 const race = require('../../utils/race');
-const { legName, endLabel } = require('../../utils/types');
+const auth = require('../../utils/auth');
+const { confirm, toast } = require('../../utils/dialogs');
+const { fmtTimeSec } = require('../../utils/time');
+const { legName, endLabel, requiresDuelResult } = require('../../utils/types');
 
 Component({
   options: { styleIsolation: 'apply-shared' },
-  data: { show: false, title: '', label: '完成', type: '', form: {}, detourOptions: [], memberOptions: [], targetOptions: [], targetIndex: 0 },
+  data: { show: false, title: '', label: '完成', type: '', form: {}, managed: false, canUndo: false, completionTime: '', detourOptions: [], memberOptions: [], targetOptions: [], targetIndex: 0 },
   methods: {
     open({ leg, team, progress }) {
       const p = progress || {};
       this.leg = leg; this.team = team; this.saved = p;
       const targets = race.teams.filter((x) => x.id !== team.id);
       this.targets = targets;
+      const managed = requiresDuelResult(leg, p);
       this.setData({
+        managed, canUndo: managed && auth.isHost && !!p.completed_at, completionTime: fmtTimeSec(p.completed_at),
         show: true, title: `修改记录 · ${team.label} · ${legName(leg)}`, label: endLabel(leg.type), type: leg.type,
         form: { arrivedAt: p.arrived_at || '', completedAt: p.completed_at || '', detourChoice: p.detour_choice || '', roadblockBy: p.roadblock_by || '', ffResult: p.ff_result || '', note: p.note || '' },
         detourOptions: ['未选', leg.detour_a || 'A', leg.detour_b || 'B'],
@@ -30,6 +35,15 @@ Component({
     onNote(e) { this.setData({ 'form.note': e.detail.value }); },
     close() { this.setData({ show: false }); },
     noop() {},
+    async undoCompletion() {
+      if (!this.data.canUndo || !(await confirm('撤销完成记录', `撤销「${this.team.label}」在「${legName(this.leg)}」的完成记录？`, { danger: true, okText: '撤销' }))) return;
+      try {
+        await api('/progress', { method: 'POST', retries: 0, body: { action: 'undo_complete', episodeId: this.leg.episode_id, teamId: this.team.id, legId: this.leg.id } });
+        await race.loadProgress();
+        this.close();
+        toast('已撤销完成记录');
+      } catch (e) { toast(e.message); }
+    },
     async save() {
       const f = this.data.form;
       const target = this.data.targetIndex ? this.targets[this.data.targetIndex - 1].id : '';

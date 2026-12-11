@@ -2,13 +2,13 @@
 const { api } = require('./api');
 const race = require('./race');
 const { askTime, toast } = require('./dialogs');
-const { endLabel, legName } = require('./types');
+const { endLabel, legName, requiresDuelResult } = require('./types');
 const { fmtTime, fmtTimeSec } = require('./time');
 
-async function post(action, teamId, legId, value, at) {
+async function post(action, teamId, legId, value, at, duelId) {
   const ep = race.currentEpisode();
   if (!ep) throw new Error('未选择赛段');
-  const d = await api('/progress', { method: 'POST', body: { episodeId: ep.id, teamId, legId, action, value, at: at || undefined } });
+  const d = await api('/progress', { method: 'POST', body: { episodeId: ep.id, teamId, legId, action, value, at: at || undefined, duelId } });
   await race.loadProgress();
   return d;
 }
@@ -18,13 +18,27 @@ async function complete(teamId, legId) {
   const team = (race.teamById.get(teamId) || {}).label || '';
   const leg = race.legById.get(legId);
   const label = leg ? endLabel(leg.type) : '完成';
-  const at = await askTime(`记录${label}`, `「${team}」在「${leg ? legName(leg) : ''}」${label}。此操作会实时同步给所有幕后。`);
+  if (!leg) return;
+  const managed = requiresDuelResult(leg, race.progressOf(teamId, legId));
+  const state = race.duelState(teamId, leg);
+  const duelId = managed && state ? state.duelId : undefined;
+  if (managed && !duelId) { toast(state ? state.label : '队伍尚未进入对局'); return; }
+  const message = duelId ? `「${team}」在「${legName(leg)}」胜出，通过本环节，对手继续等待下一队。` : `「${team}」在「${legName(leg)}」${label}。此操作会实时同步给所有幕后。`;
+  const at = await askTime(duelId ? '记录胜出并通过' : `记录${label}`, message);
   if (!at) return;
   try {
-    const d = await post('complete', teamId, legId, undefined, at);
+    const current = race.legById.get(legId);
+    if (!current || (race.currentEpisode() || {}).id !== leg.episode_id || requiresDuelResult(current, race.progressOf(teamId, legId)) !== managed ||
+        (managed && (race.duelState(teamId, current) || {}).duelId !== duelId)) {
+      toast('对局或赛段已变动，请重新确认'); return;
+    }
+    const d = await post('complete', teamId, legId, undefined, at, duelId);
     const f = leg && leg.type === 'PS' ? fmtTimeSec : fmtTime;
     toast(d.already ? `已有${label}记录：${f(d.progress.completed_at)}` : `${label}时间已记录：${f(d.progress.completed_at)}`);
-  } catch (e) { toast(e.message); }
+  } catch (e) {
+    toast(e.message);
+    if (managed) await race.loadProgress().catch(() => {});
+  }
 }
 
 /** Side quest: start = arrive, end = complete; the main leg's clock pauses meanwhile */

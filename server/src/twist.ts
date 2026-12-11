@@ -353,6 +353,19 @@ export function onLegCompleted(episodeId: number, teamId: number, legId: number)
   for (const ef of all<Effect>("SELECT * FROM twist_effects WHERE episode_id = ? AND kind = 'duel' AND status = 'pending' AND leg_id = ? AND (source_team_id = ? OR target_team_id = ?)", episodeId, legId, teamId, teamId)) settleDuel(ef);
 }
 
+/**
+ * Twist cards after a completion: duels on this leg may settle; if the completion started a task point (the team arrived there),
+ * the cards waiting at that point are settled
+ */
+export function twistAfterComplete(episodeId: number, teamId: number, leg: { id: number; sort: number; type: string }, endAt: string) {
+  onLegCompleted(episodeId, teamId, leg.id);
+  if (leg.type === 'SQ') return;
+  const nextLeg = get<{ id: number; type: string }>("SELECT id, type FROM legs WHERE episode_id = ? AND sort > ? AND type != 'SQ' ORDER BY sort, id LIMIT 1", episodeId, leg.sort);
+  if (!nextLeg || nextLeg.type === 'RI') return;
+  const np = get('SELECT arrived_at, completed_at FROM progress WHERE episode_id = ? AND team_id = ? AND leg_id = ?', episodeId, teamId, nextLeg.id);
+  if (np?.arrived_at && !np.completed_at) onArrival(episodeId, teamId, nextLeg.id, endAt);
+}
+
 // ---------------- Scheduler ----------------
 
 /**

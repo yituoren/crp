@@ -8,6 +8,7 @@ import { audit, body, str, int, intParam, notify, bad, notFound, forbidden, mone
 import { startEpisodeNow, departurePlan, previousEpisode, startBlockedReason, type EpisodeRow } from '../episodeStart.js';
 import { teamLabelMap } from './teams.js';
 import { recomputeEliminations, lockFromAfterLastRecord } from '../elimination.js';
+import { hasDuelQueueMembers } from '../duelQueue.js';
 
 export const LEG_TYPES = ['SL', 'RI', 'TI', 'DT', 'RB', 'FF', 'Union', 'Shuffle', 'UT', 'YD', 'SB', 'FO', 'Trap', 'SQ', 'PS'] as const;
 export type RecordMode = 'none' | 'single' | 'full';
@@ -234,7 +235,7 @@ episodeRoutes.post('/episodes/:id/reset', hostOnly, (c) => {
   const ids = all<{ id: number; code: string }>('SELECT id, code FROM episodes WHERE event_id = ? AND (sort > ? OR (sort = ? AND id >= ?)) ORDER BY sort, id', eventId, ep.sort, ep.sort, id);
   tx(() => {
     for (const e of ids) {
-      for (const table of ['progress', 'penalties', 'pitstop_results', 'cutoff_uses', 'currency_ledger', 'item_log', 'twist_effects', 'dt_duels']) run(`DELETE FROM ${table} WHERE episode_id = ?`, e.id);
+      for (const table of ['progress', 'penalties', 'pitstop_results', 'cutoff_uses', 'currency_ledger', 'item_log', 'twist_effects', 'dt_duels', 'duel_waits']) run(`DELETE FROM ${table} WHERE episode_id = ?`, e.id);
       run("UPDATE episodes SET status = 'pending', started_at = NULL, finished_at = NULL, depart_base = NULL WHERE id = ?", e.id);
     }
     // Recompute balances from the remaining ledger (budget issues, purchases and cutoffs are all ledger rows)
@@ -246,7 +247,7 @@ episodeRoutes.post('/episodes/:id/reset', hostOnly, (c) => {
     for (const t of all<{ id: number }>("SELECT id FROM teams WHERE event_id = ? AND status = 'withdrawn'", eventId)) run('UPDATE teams SET locked_from_leg_id = ? WHERE id = ?', lockFromAfterLastRecord(eventId, t.id), t.id);
   });
   audit(c.get('user'), 'reset', 'episode', id, undefined, { episodes: ids.map((e) => e.code) });
-  notify('episodes'); notify('teams'); notify('progress'); notify('ledger'); notify('pitstop');
+  notify('episodes'); notify('teams'); notify('progress'); notify('ledger'); notify('pitstop'); notify('announcements');
   return c.json({ ok: true, episodes: ids.map((e) => e.code) });
 });
 
@@ -280,6 +281,9 @@ function legFields(b: any, before?: any) {
   if (!f.can_eliminate) f.eliminate_count = 0;
   if (b.dt_group_duel !== undefined && ![true, false, 1, 0].includes(b.dt_group_duel)) throw bad('DT 组内对决开关无效');
   if (f.type !== 'DT' && b.dt_group_duel) throw bad('只有 DT 环节可以开启组内对决');
+  if (b.duel_wait_min != null && !(f.type === 'FO' || f.dt_group_duel)) throw bad('只有对抗或启用组内对决的 DT 可设置末队等待时间');
+  if (f.duel_wait_min !== null && (!Number.isSafeInteger(f.duel_wait_min) || f.duel_wait_min < 0 ||
+      !Number.isFinite(new Date(Date.now() + f.duel_wait_min * 60000).getTime()))) throw bad('末队等待时间必须是有效的非负整数分钟');
   if (f.dt_group_duel) {
     const a = f.detour_a || 'A', b = f.detour_b || 'B';
     if (a === b || a === '回转' || b === '回转') throw bad('组内对决需要两个不同的 DT 选项，且不能使用“回转”作为选项');
@@ -290,6 +294,7 @@ function legFieldsRaw(b: any, before?: any) {
   const pick = (k: string, max = 5000) => (b[k] === undefined ? (before?.[k] ?? '') : str(b[k], max));
   const type = LEG_TYPES.includes(b.type) ? b.type : (before?.type ?? 'TI');
   // Station need is looked up by type (only Route Info needs none); every leg records start and end times
+  const dtGroupDuel = type === 'DT' ? Number(b.dt_group_duel ?? before?.dt_group_duel ?? 0) : 0;
   const needs_staff = (TYPE_DEFAULTS[type] ?? { staff: 1 }).staff;
   const record_mode = 'full';
   const minutes = (k: string) => (b[k] === undefined ? (before?.[k] ?? 0) : Math.max(0, int(b[k], 0)));
@@ -313,7 +318,8 @@ function legFieldsRaw(b: any, before?: any) {
     close_time: pick('close_time', 50),
     detour_a: pick('detour_a', 100),
     detour_b: pick('detour_b', 100),
-    dt_group_duel: type === 'DT' ? Number(b.dt_group_duel ?? before?.dt_group_duel ?? 0) : 0,
+    dt_group_duel: dtGroupDuel,
+    duel_wait_min: type === 'FO' || dtGroupDuel ? (b.duel_wait_min === undefined ? before?.duel_wait_min ?? null : b.duel_wait_min) : null,
   };
 }
 
@@ -332,9 +338,9 @@ episodeRoutes.post('/episodes/:id/legs', hostOnly, async (c) => {
   const r = tx(() => {
     if (ps) run('UPDATE legs SET sort = sort + 1 WHERE episode_id = ? AND sort >= ?', episodeId, ps.sort);
     const inserted = run(
-      `INSERT INTO legs(episode_id, sort, type, name, description, address, map_url, clue_text, judge_criteria, open_time, close_time, detour_a, detour_b, dt_group_duel, needs_staff, record_mode, cutoff_start, cutoff_interval, shop_open, can_eliminate, eliminate_count)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      episodeId, sort, f.type, f.name, f.description, f.address, f.map_url, f.clue_text, f.judge_criteria, f.open_time, f.close_time, f.detour_a, f.detour_b, f.dt_group_duel, f.needs_staff, f.record_mode, f.cutoff_start, f.cutoff_interval, f.shop_open, f.can_eliminate, f.eliminate_count,
+      `INSERT INTO legs(episode_id, sort, type, name, description, address, map_url, clue_text, judge_criteria, open_time, close_time, detour_a, detour_b, dt_group_duel, duel_wait_min, needs_staff, record_mode, cutoff_start, cutoff_interval, shop_open, can_eliminate, eliminate_count)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      episodeId, sort, f.type, f.name, f.description, f.address, f.map_url, f.clue_text, f.judge_criteria, f.open_time, f.close_time, f.detour_a, f.detour_b, f.dt_group_duel, f.duel_wait_min, f.needs_staff, f.record_mode, f.cutoff_start, f.cutoff_interval, f.shop_open, f.can_eliminate, f.eliminate_count,
     );
     validateBranchPlacement(episodeId);
     return inserted;
@@ -346,23 +352,42 @@ episodeRoutes.post('/episodes/:id/legs', hostOnly, async (c) => {
 
 episodeRoutes.put('/legs/:id', hostOnly, async (c) => {
   const id = intParam(c, 'id');
-  const before = legInEvent(c, id);
   const b = await body(c);
+  const before = legInEvent(c, id);
   const fixed = before.type === 'SL' || before.type === 'PS';
   if (b.type !== undefined && b.type !== before.type && (fixed || b.type === 'SL' || b.type === 'PS')) throw bad('Starting Line 与中继站的类型固定，不能改成或改自其他类型');
   const f = legFields(b, before);
   if (get('SELECT 1 FROM episodes WHERE eliminate_dt_leg_id = ?', id) && (f.type !== 'DT' || f.detour_a !== before.detour_a || f.detour_b !== before.detour_b)) throw bad('该 DT 正用于分组淘汰，请先关闭或更换分组淘汰设置再修改类型或选项');
-  if (f.type !== before.type || f.dt_group_duel !== before.dt_group_duel || !!f.can_eliminate !== !!before.can_eliminate || f.eliminate_count !== before.eliminate_count || !!f.shop_open !== !!before.shop_open) assertStructureEditable(c, before.episode_id);
+  const waitChanged = f.duel_wait_min !== before.duel_wait_min;
+  const groupChanged = before.type === 'DT' && (f.detour_a !== before.detour_a || f.detour_b !== before.detour_b);
+  const queueStructureChanged = waitChanged || (before.duel_wait_min !== null && groupChanged);
+  if (queueStructureChanged || f.type !== before.type || f.dt_group_duel !== before.dt_group_duel || !!f.can_eliminate !== !!before.can_eliminate || f.eliminate_count !== before.eliminate_count || !!f.shop_open !== !!before.shop_open) assertStructureEditable(c, before.episode_id);
   tx(() => {
-  run(
-    `UPDATE legs SET type=?, name=?, description=?, address=?, map_url=?, clue_text=?, judge_criteria=?, open_time=?, close_time=?, detour_a=?, detour_b=?, dt_group_duel=?, needs_staff=?, record_mode=?, cutoff_start=?, cutoff_interval=?, shop_open=?, can_eliminate=?, eliminate_count=? WHERE id=?`,
-    f.type, f.name, f.description, f.address, f.map_url, f.clue_text, f.judge_criteria, f.open_time, f.close_time, f.detour_a, f.detour_b, f.dt_group_duel, f.needs_staff, f.record_mode, f.cutoff_start, f.cutoff_interval, f.shop_open, f.can_eliminate, f.eliminate_count, id,
-  );
-  validateBranchPlacement(before.episode_id);
+    if (before.duel_wait_min === null && f.duel_wait_min !== null &&
+        get('SELECT 1 FROM dt_duels WHERE leg_id = ? AND queued = 0 AND winner_team_id IS NULL', id)) {
+      throw bad('请先判定或撤销本环节已有的手动对局，再启用按到达顺序对决');
+    }
+    if (before.duel_wait_min !== null && (f.duel_wait_min === null || f.type !== before.type || groupChanged)) {
+      const pending = get('SELECT 1 FROM dt_duels WHERE leg_id = ? AND queued = 1 AND winner_team_id IS NULL', id);
+      const countdown = get('SELECT 1 FROM duel_waits WHERE leg_id = ? AND passed_at IS NULL', id);
+      if (pending || countdown || hasDuelQueueMembers(id)) throw bad('本环节仍有队伍排队、对决或等待自动通过，暂不能更换对决模式或分组');
+    }
+    if (waitChanged && f.duel_wait_min !== null) {
+      for (const w of all<{ group_key: string; started_at: string }>('SELECT group_key, started_at FROM duel_waits WHERE leg_id = ? AND passed_at IS NULL', id)) {
+        const passAt = new Date(Date.parse(w.started_at) + f.duel_wait_min * 60000).toISOString();
+        run('UPDATE duel_waits SET pass_at = ? WHERE leg_id = ? AND group_key = ? AND passed_at IS NULL', passAt, id, w.group_key);
+      }
+    }
+    run(
+      `UPDATE legs SET type=?, name=?, description=?, address=?, map_url=?, clue_text=?, judge_criteria=?, open_time=?, close_time=?, detour_a=?, detour_b=?, dt_group_duel=?, duel_wait_min=?, needs_staff=?, record_mode=?, cutoff_start=?, cutoff_interval=?, shop_open=?, can_eliminate=?, eliminate_count=? WHERE id=?`,
+      f.type, f.name, f.description, f.address, f.map_url, f.clue_text, f.judge_criteria, f.open_time, f.close_time, f.detour_a, f.detour_b, f.dt_group_duel, f.duel_wait_min, f.needs_staff, f.record_mode, f.cutoff_start, f.cutoff_interval, f.shop_open, f.can_eliminate, f.eliminate_count, id,
+    );
+    validateBranchPlacement(before.episode_id);
   });
   audit(c.get('user'), 'update', 'leg', id, before, f);
   if (recomputeEliminations(c.get('event').id)) notify('teams');
   notify('episodes', before.episode_id);
+  if (queueStructureChanged) notify('progress', before.episode_id);
   return c.json({ ok: true });
 });
 

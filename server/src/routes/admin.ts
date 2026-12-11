@@ -72,7 +72,7 @@ systemRoutes.get('/system/audit', (c) => {
   return c.json({ logs: all('SELECT * FROM audit_logs ORDER BY id DESC LIMIT ? OFFSET ?', limit, offset), total: get<{ n: number }>('SELECT COUNT(*) AS n FROM audit_logs')!.n });
 });
 
-const TABLES = ['settings', 'users', 'events', 'event_members', 'ann_reads', 'episodes', 'legs', 'attachments', 'teams', 'assignments', 'progress', 'dt_duels', 'penalties', 'pitstop_results', 'currency_ledger', 'announcements', 'audit_logs'];
+const TABLES = ['settings', 'users', 'events', 'event_members', 'ann_reads', 'episodes', 'legs', 'attachments', 'teams', 'assignments', 'progress', 'dt_duels', 'penalties', 'pitstop_results', 'currency_ledger', 'announcements', 'duel_waits', 'audit_logs'];
 
 systemRoutes.get('/system/export', (c) => {
   const dump: Record<string, unknown> = { format: 'crp-v2', exportedAt: now() };

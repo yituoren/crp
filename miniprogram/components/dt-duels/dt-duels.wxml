@@ -1,5 +1,13 @@
 <view wx:if="{{show}}" class="card {{flat ? 'flat' : ''}}">
-  <view class="card-header">组内对决</view>
+  <view class="card-header">{{title}}</view>
+  <block wx:if="{{automatic}}">
+    <view class="text-sm text-gray">胜方通过，败方等待下一队。末队等待 {{waitMinutes}} 分钟后自动通过。</view>
+    <view wx:for="{{queues}}" wx:key="key" class="duel-group">
+      <view class="duel-heading">{{item.name}}</view>
+      <view wx:if="{{item.passAt}}" class="text-sm">末队 {{item.lastTeam}} · {{item.countdown}}</view>
+      <view wx:else class="text-sm text-gray">{{item.teams ? '等待出场：' + item.teams : '暂无排队队伍'}}</view>
+    </view>
+  </block>
   <view wx:if="{{canPair}}" class="text-sm text-gray">在同组已到达的队伍中选择两队。</view>
   <view wx:for="{{groups}}" wx:for-item="group" wx:key="key" class="duel-group">
     <view class="duel-heading">{{group.name}}</view>
@@ -14,7 +22,7 @@
     <view wx:for="{{rows}}" wx:key="id" class="lc">
       <view class="lc-f full"><text class="lc-k">{{item.group}}</text><text class="lc-v">{{item.result}}</text></view>
       <view class="lc-f full"><text>{{item.a}} 对 {{item.b}}</text></view>
-      <view wx:if="{{canManage}}" class="duel-actions">
+      <view wx:if="{{canManage && item.editable}}" class="duel-actions">
         <button class="btn btn-sm btn-tonal" disabled="{{busy}}" data-id="{{item.id}}" bindtap="winner">{{item.winnerId ? '改判胜方' : '登记胜方'}}</button>
         <button class="btn btn-sm btn-text" disabled="{{busy}}" data-id="{{item.id}}" bindtap="cancel">撤销对决</button>
       </view>

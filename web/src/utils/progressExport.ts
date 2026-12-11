@@ -107,7 +107,13 @@ export async function exportProgressXlsx(model: ExportModel, fileName: string) {
           const arrow = prevRank === null ? null : RANK_ARROW[rank < prevRank ? 'up' : rank > prevRank ? 'down' : 'same'];
           c.value = arrow ? { richText: [{ text: `${arrow.text} `, font: { ...font, bold: true, color: { argb: arrow.argb } } }, { text: String(rank), font: { ...font, color: { argb: 'FF000000' } } }] } : rank;
           prevRank = rank;
-        } else c.value = /^\d+$/.test(cell.text) ? Number(cell.text) : cell.text;
+        } else if (!cell.text) {
+          c.value = null;
+        } else {
+          const num = Number(cell.text);
+          // Keep identifiers such as "007" exactly as displayed.
+          c.value = /^\d+$/.test(cell.text) && Number.isSafeInteger(num) && String(num) === cell.text ? num : cell.text;
+        }
       });
     });
   });

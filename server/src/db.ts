@@ -529,18 +529,58 @@ ensureColumn('episodes', 'eliminate_a_count', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('episodes', 'eliminate_b_count', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('legs', 'dt_group_duel', "INTEGER NOT NULL DEFAULT 0 CHECK (dt_group_duel = 0 OR (dt_group_duel = 1 AND type = 'DT'))");
 
-db.exec(`
+ensureColumn('legs', 'duel_wait_min', `INTEGER CHECK (duel_wait_min IS NULL OR
+  (typeof(duel_wait_min) = 'integer' AND duel_wait_min >= 0 AND (type = 'FO' OR (type = 'DT' AND dt_group_duel = 1))))`);
+
+const createDuelTable = `
 CREATE TABLE IF NOT EXISTS dt_duels (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   episode_id INTEGER NOT NULL REFERENCES episodes(id) ON DELETE CASCADE,
   leg_id INTEGER NOT NULL REFERENCES legs(id) ON DELETE CASCADE,
-  group_key TEXT NOT NULL CHECK (group_key IN ('A', 'B')),
+  group_key TEXT NOT NULL CHECK (group_key IN ('A', 'B', 'FO')),
   group_label TEXT NOT NULL,
+  queued INTEGER NOT NULL DEFAULT 0 CHECK (queued IN (0, 1)),
+  decided_at TEXT,
+  final_pair_known_at TEXT,
   team_a_id INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
   team_b_id INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
   winner_team_id INTEGER REFERENCES teams(id) ON DELETE CASCADE,
   CHECK (team_a_id <> team_b_id),
   CHECK (winner_team_id IS NULL OR winner_team_id IN (team_a_id, team_b_id))
-);
+);`;
+tx(() => {
+  // SQLite cannot widen a CHECK constraint in place. Manual matches retain their IDs and outcomes.
+  const oldTable = get("SELECT name FROM sqlite_schema WHERE type = 'table' AND name = 'dt_duels'");
+  if (oldTable && !get("SELECT 1 FROM pragma_table_info('dt_duels') WHERE name = 'queued'")) {
+    const previousSequence = get<{ seq: number }>("SELECT seq FROM sqlite_sequence WHERE name = 'dt_duels'")?.seq ?? 0;
+    db.exec('ALTER TABLE dt_duels RENAME TO dt_duels_legacy');
+    db.exec(createDuelTable);
+    const columns = 'id, episode_id, leg_id, group_key, group_label, team_a_id, team_b_id, winner_team_id';
+    db.exec(`INSERT INTO dt_duels(${columns}) SELECT ${columns} FROM dt_duels_legacy`);
+    db.exec('DROP TABLE dt_duels_legacy');
+    run("UPDATE sqlite_sequence SET seq = max(seq, ?) WHERE name = 'dt_duels'", previousSequence);
+  } else {
+    db.exec(createDuelTable);
+  }
+  db.exec(`
 CREATE INDEX IF NOT EXISTS idx_dt_duels_episode_leg ON dt_duels(episode_id, leg_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_duels_one_active_group ON dt_duels(leg_id, group_key) WHERE queued = 1 AND winner_team_id IS NULL;
+CREATE TABLE IF NOT EXISTS duel_waits (
+  episode_id INTEGER NOT NULL REFERENCES episodes(id) ON DELETE CASCADE,
+  leg_id INTEGER NOT NULL REFERENCES legs(id) ON DELETE CASCADE,
+  group_key TEXT NOT NULL CHECK (group_key IN ('A', 'B', 'FO')),
+  team_id INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+  started_at TEXT NOT NULL,
+  pass_at TEXT NOT NULL,
+  passed_at TEXT,
+  announcement_id INTEGER REFERENCES announcements(id) ON DELETE SET NULL,
+  PRIMARY KEY (leg_id, group_key, team_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_duel_waits_one_active_group ON duel_waits(leg_id, group_key) WHERE passed_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_duel_waits_episode ON duel_waits(episode_id);
+CREATE TRIGGER IF NOT EXISTS delete_duel_wait_notice AFTER DELETE ON duel_waits
+WHEN OLD.announcement_id IS NOT NULL BEGIN
+  DELETE FROM announcements WHERE id = OLD.announcement_id;
+END;
 `);
+});

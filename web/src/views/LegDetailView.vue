@@ -28,11 +28,12 @@ const auth = useAuth();
 // ---- Host / admin: inline editing ----
 const isFixed = computed(() => leg.value?.type === 'SL' || leg.value?.type === 'PS');
 const selectableTypes = LEG_TYPES.filter((t) => t !== 'SL' && t !== 'PS');
-const form = reactive({ type: 'TI' as LegType, name: '', description: '', address: '', map_url: '', clue_text: '', judge_criteria: '', open_time: '', close_time: '', detour_a: '', detour_b: '', dt_group_duel: false, can_eliminate: false, eliminate_count: '' as number | '' });
+const form = reactive({ type: 'TI' as LegType, name: '', description: '', address: '', map_url: '', clue_text: '', judge_criteria: '', open_time: '', close_time: '', detour_a: '', detour_b: '', dt_group_duel: false, duel_wait_min: '' as number | '', can_eliminate: false, eliminate_count: '' as number | '' });
 // Cutoff list: name, start, interval (minutes), cost in coin mode; saved as a whole with the leg
 const cutoffEditable = computed(() => auth.isAdmin || (auth.isHost && !!ep.value && ep.value.status !== 'finished'));
 let savedCutoffs = '';
 let savedGroupDuel = false;
+let savedDuelWait: number | null = null;
 const cutoffs = ref<{ id: number; name: string; start: number; interval: number; cost: string }[]>([]);
 function addCutoff() { cutoffs.value.push({ id: 0, name: '', start: 0, interval: 0, cost: '' }); }
 function removeCutoff(i: number) { cutoffs.value.splice(i, 1); }
@@ -52,7 +53,8 @@ function fillForm() {
   const l = leg.value; if (!l) return;
   filling = true;
   savedGroupDuel = !!l.dt_group_duel;
-  Object.assign(form, { type: l.type, name: l.name, description: l.description, address: l.address, map_url: l.map_url, clue_text: l.clue_text, judge_criteria: l.judge_criteria ?? '', open_time: l.open_time, close_time: l.close_time, detour_a: l.detour_a, detour_b: l.detour_b, dt_group_duel: savedGroupDuel, can_eliminate: !!l.can_eliminate, eliminate_count: l.eliminate_count || '' });
+  savedDuelWait = l.duel_wait_min ?? null;
+  Object.assign(form, { type: l.type, name: l.name, description: l.description, address: l.address, map_url: l.map_url, clue_text: l.clue_text, judge_criteria: l.judge_criteria ?? '', open_time: l.open_time, close_time: l.close_time, detour_a: l.detour_a, detour_b: l.detour_b, dt_group_duel: savedGroupDuel, duel_wait_min: savedDuelWait ?? '', can_eliminate: !!l.can_eliminate, eliminate_count: l.eliminate_count || '' });
   cutoffs.value = (l.cutoffs ?? []).map((c) => ({ id: c.id, name: c.name, start: c.start_min, interval: c.interval_min, cost: c.cost ? String(c.cost) : '' }));
   savedCutoffs = JSON.stringify(cutoffs.value);
   shop.value = (l.shop ?? []).map((s) => ({ itemId: s.item_id, quantity: s.quantity ?? '' }));
@@ -69,9 +71,17 @@ async function saveLeg() {
   if (!leg.value) return;
   if (form.can_eliminate && !(Number(form.eliminate_count) >= 1)) { ui.toast('勾选了可淘汰，请填写淘汰队数', 'error'); return; }
   const mins = (m: number) => Math.max(0, Math.round(Number(m) || 0));
-  const { dt_group_duel, ...fields } = form;
-  const body: typeof fields & { dt_group_duel?: boolean } = { ...fields };
+  const { dt_group_duel, duel_wait_min, ...fields } = form;
+  const body: typeof fields & { dt_group_duel?: boolean; duel_wait_min?: number | null } = { ...fields };
   if (form.type === 'DT' && race.structureEditable && dt_group_duel !== savedGroupDuel) body.dt_group_duel = dt_group_duel;
+  if (race.structureEditable && (form.type === 'FO' || (form.type === 'DT' && dt_group_duel))) {
+    const wait = duel_wait_min === '' ? null : Number(duel_wait_min);
+    const needsWait = savedDuelWait !== null || form.type !== leg.value.type || (form.type === 'DT' && !savedGroupDuel);
+    if ((wait === null && needsWait) || (wait !== null && (!Number.isSafeInteger(wait) || wait < 0))) {
+      ui.toast('请填写末队等待时间（非负整数分钟）', 'error'); return;
+    }
+    if (wait !== savedDuelWait) body.duel_wait_min = wait;
+  }
   const items = cutoffs.value.map((c) => ({ id: c.id || undefined, name: c.name.trim(), start_min: mins(c.start), interval_min: mins(c.interval), cost: c.cost || 0 }));
   const shopRows = shop.value.filter((r) => r.itemId !== '');
   if (shopRows.some((r) => r.quantity !== '' && !(Number.isInteger(Number(r.quantity)) && Number(r.quantity) >= 0))) { ui.toast('商品数量必须是非负整数，留空表示不限', 'error'); return; }
@@ -181,7 +191,10 @@ const fmtSize = (n: number) => (n > 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1
               <div class="form-group"><label>选项 B</label><input v-model="form.detour_b" /></div>
             </div>
             <label class="check-row"><input v-model="form.dt_group_duel" type="checkbox" :disabled="!race.structureEditable" /> 启用组内对决</label>
-            <div class="text-xs text-gray">主办或本站点人员可安排选择同一选项的两队对决，并记录胜方。</div>
+          </div>
+          <div v-if="form.type === 'FO' || (form.type === 'DT' && form.dt_group_duel)" class="edit-section">
+            <div class="form-group"><label>末队等待时间（分钟）</label><input v-model.number="form.duel_wait_min" type="number" min="0" step="1" inputmode="numeric" placeholder="填写整分钟" :disabled="!race.structureEditable" /></div>
+            <div class="text-xs text-gray">设置后按到达顺序对决，胜方跟队点「记录完成」，败方等待下一队。{{ form.type === 'DT' ? 'A、B 两组各自排队。' : '' }}确定没有后续对手时开始计时，到时自动通过并提醒跟队，填 0 则立即通过。</div>
           </div>
         </div>
         <div class="edit-col">

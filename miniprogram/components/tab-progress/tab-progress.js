@@ -3,20 +3,37 @@
 const race = require('../../utils/race');
 const auth = require('../../utils/auth');
 const { onTick } = require('../../utils/ticker');
-const { legName, startLabel, endLabel } = require('../../utils/types');
+const { legName, startLabel, endLabel, hasDuelQueue } = require('../../utils/types');
 const { fmtTime, fmtTimeSec, fmtDurMs, fmtPenMin } = require('../../utils/time');
 
 const W = { time: 56, dur: 64, extra: 76 };
 
 /** Legs with extra info get extra columns at the end of the group; pit stops get "penalty" and "final" */
-function extraCols(type) {
-  if (type === 'DT') return ['绕道选择'];
+function extraCols(leg, hasDuels) {
+  const type = leg.type;
+  if (type === 'DT' || type === 'FO') {
+    const cols = type === 'DT' ? ['绕道选择'] : [];
+    if (hasDuels || hasDuelQueue(leg) || (type === 'DT' && leg.dt_group_duel)) cols.push('战胜队伍');
+    return cols;
+  }
   if (type === 'RB') return ['完成人'];
   if (type === 'FF') return ['快进结果'];
   if (type === 'UT' || type === 'YD') return ['施加对象'];
   if (type === 'Union') return ['合作队伍'];
   if (type === 'PS') return ['罚时', '结算'];
   return [];
+}
+
+function defeatedTeams(duels) {
+  const wins = new Map();
+  for (const d of duels.slice().sort((a, b) => a.id - b.id)) {
+    if (!d.winner_team_id) continue;
+    const opponent = race.teamById.get(d.winner_team_id === d.team_a_id ? d.team_b_id : d.team_a_id);
+    if (!opponent || !opponent.code) continue;
+    if (!wins.has(d.winner_team_id)) wins.set(d.winner_team_id, new Set());
+    wins.get(d.winner_team_id).add(opponent.code);
+  }
+  return new Map(Array.from(wins, ([id, codes]) => [id, Array.from(codes).join('、')]));
 }
 
 Component({
@@ -58,7 +75,8 @@ Component({
       if (stop) return { start: fmtTime(start), end: stop, dur: '-', cls: '' }; // out of the race before finishing: no running time
       if (this.finished) return { start: fmtTime(start), end: '未完成', dur: '-', cls: '' }; // a finished episode no longer runs
       if (race.waitingUntil(teamId, l.id)) return { start: fmtTime(start), end: '等待中', dur: '-', cls: 'arrived' };
-      return { start: fmtTime(start), end: '进行中', dur: fmtDurMs(Math.max(0, auth.nowMs - startMs - this.branchElapsed(teamId, br, null)) + pen), cls: 'arrived' };
+      const queued = race.duelQueues.some((q) => q.leg_id === l.id && (q.last_team_id === teamId || q.team_ids.includes(teamId)));
+      return { start: fmtTime(start), end: queued ? '等待中' : '进行中', dur: fmtDurMs(Math.max(0, auth.nowMs - startMs - this.branchElapsed(teamId, br, null)) + pen), cls: 'arrived' };
     },
     branchCell(teamId, br) {
       const bp = br ? race.progressOf(teamId, br.id) : null;
@@ -89,7 +107,7 @@ Component({
       const out = [{ text: c.start, cls: c.cls, kind: 'time', hit: race.startDelayed(teamId, g.leg.id) }];
       if (g.br) { const b = this.branchCell(teamId, g.br); out.push({ text: b.start, cls: b.cls, kind: 'time', branch: true }, { text: b.end, cls: b.cls, kind: 'time', branch: true }, { text: b.dur, cls: b.cls, kind: 'dur', branch: true }); }
       out.push({ text: c.end, cls: c.cls, kind: 'time', hit: !!race.uturnOn(teamId, g.leg.id) }, { text: c.dur, cls: c.cls, kind: 'dur' });
-      extraCols(g.leg.type).forEach((_, i) => out.push({ text: this.extraVal(teamId, g.leg, i), cls: '', kind: g.leg.type === 'PS' ? (i === 0 ? 'dur' : 'time') : 'extra' }));
+      g.extras.forEach((label, i) => out.push({ text: label === '战胜队伍' ? g.wins.get(teamId) || '' : this.extraVal(teamId, g.leg, i), cls: '', kind: g.leg.type === 'PS' ? (i === 0 ? 'dur' : 'time') : 'extra' }));
       return out.map((x) => ({ text: x.text, cls: `${x.cls} ${x.text === '-' ? 'blank' : 'k-' + x.kind}${x.hit ? ' hit' : ''}${x.branch ? ' branch' : ''}` }));
     },
     render() {
@@ -104,8 +122,15 @@ Component({
         const cols = [{ label: startLabel(l.type), w: W.time }];
         if (br) cols.push({ label: '支线开始', w: W.time, branch: true }, { label: '支线结束', w: W.time, branch: true }, { label: '支线用时', w: W.dur, branch: true });
         cols.push({ label: endLabel(l.type), w: W.time }, { label: '用时', w: W.dur });
-        extraCols(l.type).forEach((c) => cols.push({ label: c, w: l.type === 'PS' ? W.dur : W.extra }));
-        return { leg: l, br, id: l.id, type: l.type, name: legName(l), branchName: br ? legName(br) : '', cols, width: cols.reduce((s, c) => s + c.w, 0) };
+        const duels = race.dtDuels.filter((d) => d.leg_id === l.id);
+        const extras = extraCols(l, duels.length > 0);
+        const wins = defeatedTeams(duels);
+        for (const label of extras) {
+          let w = l.type === 'PS' ? W.dur : W.extra;
+          if (label === '战胜队伍') wins.forEach((codes) => { w = Math.max(w, 12 * codes.length + 8); });
+          cols.push({ label, w });
+        }
+        return { leg: l, br, id: l.id, type: l.type, name: legName(l), branchName: br ? legName(br) : '', cols, extras, wins, width: cols.reduce((s, c) => s + c.w, 0) };
       });
       this.groups = groups; this.legs = legs;
 
