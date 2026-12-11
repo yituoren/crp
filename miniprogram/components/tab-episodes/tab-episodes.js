@@ -10,11 +10,16 @@ const { confirm, toast } = require('../../utils/dialogs');
 
 const STATUS = { pending: '未开始', running: '进行中', finished: '已结束' };
 const STATUS_OPTIONS = [{ value: 'pending', label: '未开始' }, { value: 'running', label: '进行中' }, { value: 'finished', label: '已结束' }];
+const ELIMINATION_MODES = [
+  { value: 'none', label: '不淘汰' },
+  { value: 'normal', label: '普通淘汰' },
+  { value: 'group', label: '按 DT 选项分组淘汰' },
+];
 const isFixed = (l) => l.type === 'SL' || l.type === 'PS';
 
 Component({
   options: { styleIsolation: 'apply-shared' },
-  data: { ep: null, legs: [], isHost: false, editable: false, editing: false, form: {}, statusLabels: STATUS_OPTIONS.map((s) => s.label), label: '经费', unit: '元' },
+  data: { ep: null, legs: [], isHost: false, editable: false, editing: false, form: {}, eliminationModes: ELIMINATION_MODES, statusLabels: STATUS_OPTIONS.map((s) => s.label), label: '经费', unit: '元' },
   lifetimes: {
     attached() { this.off = race.subscribe(() => this.render()); this.render(); },
     detached() { this.off && this.off(); },
@@ -23,7 +28,7 @@ Component({
     isFirst(ep) { return !!race.episodes[0] && race.episodes[0].id === ep.id; },
     render() {
       const ep = race.currentEpisode();
-      if (!ep) { this.setData({ ep: null, legs: [], isHost: auth.isHost }); return; }
+      if (!ep) { this.setData({ ep: null, legs: [], isHost: auth.isHost, editing: false }); return; }
       const alive = race.aliveTeams();
       const staffOf = (id) => race.assignments.filter((a) => a.role === 'station' && (a.leg_ids || []).includes(id)).map((a) => a.display_name);
       const legs = ep.legs.map((l) => {
@@ -41,9 +46,13 @@ Component({
       const auto = this.autoStart(ep);
       if (auto && (!ep.started_at || ep.continuous_wait_min !== null)) parts.push(auto);
       if (ep.finished_at) parts.push(`结束于 ${fmtDateTime(ep.finished_at)}`);
-      if (ep.eliminate_count) parts.push(`赛段淘汰 ${ep.eliminate_count} 队（所有队伍签到后，按签到加本赛段净罚时，最后 ${ep.eliminate_count} 队淘汰${ep.status === 'finished' ? '，已锁定' : ''}）`);
+      if (ep.eliminate_dt_leg_id) {
+        const dt = ep.legs.find((leg) => leg.id === ep.eliminate_dt_leg_id);
+        parts.push(`分组淘汰：按「${dt ? dt.name : 'DT'}」选择，A 组淘汰 ${ep.eliminate_a_count} 队，B 组淘汰 ${ep.eliminate_b_count} 队${ep.status === 'finished' ? '（已锁定）' : ''}`);
+      } else if (ep.eliminate_count) parts.push(`赛段淘汰 ${ep.eliminate_count} 队（所有队伍签到后，按签到加本赛段净罚时，最后 ${ep.eliminate_count} 队淘汰${ep.status === 'finished' ? '，已锁定' : ''}）`);
       this.setData({
         ep: { id: ep.id, code: ep.code, name: ep.name, status: ep.status, statusText: STATUS[ep.status], notes: ep.notes, summary: parts.join(' · '), legCount: ep.legs.length },
+        editing: this.data.editing && auth.isHost && this.data.ep.id === ep.id && this.data.ep.status === ep.status,
         legs, isHost: auth.isHost, editable: auth.isHost && (auth.isAdmin || ep.status === 'pending'), label: moneyLabel(), unit: moneyUnit(),
       });
     },
@@ -100,34 +109,60 @@ Component({
 
     // ---- episode editing ----
     openEdit() {
-      const ep = race.currentEpisode(); if (!ep) return;
+      const ep = race.currentEpisode(); if (!ep || !auth.isHost) return;
+      this.eliminationEdited = false;
+      const mode = ep.eliminate_dt_leg_id ? 'group' : ep.eliminate_count > 0 ? 'normal' : 'none';
+      const dtOptions = ep.legs.filter((leg) => leg.type === 'DT').map((leg) => ({ id: leg.id, name: leg.name, a: leg.detour_a || 'A', b: leg.detour_b || 'B' }));
+      dtOptions.unshift({ id: null, name: dtOptions.length ? '请选择 DT' : '请先添加 DT 环节', a: 'A', b: 'B' });
       this.setData({
         editing: true,
         form: {
           name: ep.name, budget: String(ep.budget || 0), statusIndex: STATUS_OPTIONS.findIndex((s) => s.value === ep.status), notes: ep.notes,
           startAt: ep.start_at || '', inheritRank: !!ep.inherit_rank, startGapMin: String(ep.start_gap_min || 0),
           continuous: ep.continuous_wait_min !== null, waitMin: String(ep.continuous_wait_min || 0),
-          eliminate: ep.eliminate_count > 0, eliminateCount: ep.eliminate_count ? String(ep.eliminate_count) : '',
-          first: this.isFirst(ep), elimEditable: auth.isAdmin || ep.status === 'pending',
+          modeIndex: ELIMINATION_MODES.findIndex((option) => option.value === mode), eliminateCount: ep.eliminate_count ? String(ep.eliminate_count) : '',
+          dtOptions, dtIndex: Math.max(0, dtOptions.findIndex((option) => option.id === ep.eliminate_dt_leg_id)),
+          eliminateACount: String(ep.eliminate_a_count || 0), eliminateBCount: String(ep.eliminate_b_count || 0),
+          first: this.isFirst(ep),
         },
       });
     },
     closeEdit() { this.setData({ editing: false }); },
     noop() {},
     onField(e) { this.setData({ [`form.${e.currentTarget.dataset.field}`]: e.detail.value }); },
+    onEliminationField(e) {
+      this.eliminationEdited = true;
+      this.onField(e);
+    },
     onCheck(e) { this.setData({ [`form.${e.currentTarget.dataset.field}`]: e.detail.checked }); },
     onStartAt(e) { this.setData({ 'form.startAt': e.detail.value || '' }); },
     pickStatus(e) { this.setData({ 'form.statusIndex': Number(e.detail.value) }); },
     async saveEp() {
       const f = this.data.form; const ep = race.currentEpisode();
+      if (!this.data.editing || !ep || !auth.isHost) return;
       const continuous = !f.first && f.continuous;
-      if (f.eliminate && !(Number.isInteger(Number(f.eliminateCount)) && Number(f.eliminateCount) >= 1)) { toast('勾选了赛段淘汰，请填写淘汰队数'); return; }
       // a continuous episode starts by itself when its first team is due, so the scheduled start and rank stagger do not apply
       const body = {
         name: f.name, budget: Number(f.budget) || 0, status: STATUS_OPTIONS[f.statusIndex].value, notes: f.notes,
         startAt: !continuous && f.startAt ? f.startAt : null, inheritRank: !continuous && !f.first && f.inheritRank, startGapMin: Math.max(0, Math.round(Number(f.startGapMin) || 0)),
-        continuousWaitMin: continuous ? Math.max(0, Math.round(Number(f.waitMin) || 0)) : null, eliminateCount: f.eliminate ? Number(f.eliminateCount) : 0,
+        continuousWaitMin: continuous ? Math.max(0, Math.round(Number(f.waitMin) || 0)) : null,
       };
+      // An unrelated edit must preserve a rule another host changed while this sheet was open.
+      if (this.eliminationEdited && (auth.isAdmin || ep.status === 'pending')) {
+        const mode = ELIMINATION_MODES[f.modeIndex].value;
+        const count = mode === 'normal' ? Number(f.eliminateCount) : 0;
+        if (mode === 'normal' && (!Number.isSafeInteger(count) || count < 1)) { toast('请填写至少为 1 的整数淘汰队数'); return; }
+        const dtId = mode === 'group' ? f.dtOptions[f.dtIndex].id : null;
+        const a = mode === 'group' ? Number(f.eliminateACount) : 0;
+        const b = mode === 'group' ? Number(f.eliminateBCount) : 0;
+        if (mode === 'group') {
+          if (!ep.legs.some((leg) => leg.type === 'DT' && leg.id === dtId)) { toast('请选择本赛段的 DT'); return; }
+          if (f.eliminateACount === '' || f.eliminateBCount === '' || ![a, b].every((n) => Number.isSafeInteger(n) && n >= 0) || a + b === 0) {
+            toast('两组队数须为非负整数，且至少淘汰一队'); return;
+          }
+        }
+        Object.assign(body, { eliminateCount: count, eliminateDtLegId: dtId, eliminateACount: a, eliminateBCount: b });
+      }
       try { await api(`/episodes/${ep.id}`, { method: 'PUT', body }); await race.loadEpisodes(); this.closeEdit(); toast('赛段已保存'); } catch (err) { toast(err.message); }
     },
 

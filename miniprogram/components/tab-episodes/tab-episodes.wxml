@@ -55,11 +55,25 @@
         <view wx:if="{{form.inheritRank}}" class="form-group te-short"><view class="label">发车间隔（m）</view><input type="number" value="{{form.startGapMin}}" data-field="startGapMin" bindinput="onField" /></view>
       </block>
     </block>
-    <view class="te-elim">
-      <check-box checked="{{form.eliminate}}" disabled="{{!form.elimEditable}}" label="赛段淘汰：所有队伍签到后淘汰最后" data-field="eliminate" bind:change="onCheck" />
-      <input class="te-count" type="number" value="{{form.eliminateCount}}" disabled="{{!form.eliminate || !form.elimEditable}}" data-field="eliminateCount" bindinput="onField" /><text>队</text>
+    <view class="form-group"><view class="label">赛段淘汰</view>
+      <picker range="{{eliminationModes}}" range-key="label" value="{{form.modeIndex}}" disabled="{{!editable}}" data-field="modeIndex" bindchange="onEliminationField"><view class="field">{{eliminationModes[form.modeIndex].label}}<icon-m name="expand_more" size="18" color="#444746" /></view></picker>
     </view>
-    <view class="text-xs text-gray mb-2">按签到时间加本赛段净罚时排序，签到或罚时变动后实时重算，结束赛段后锁定。{{form.elimEditable ? '' : '赛段已开始，只有管理员可以修改。'}}</view>
+    <view wx:if="{{eliminationModes[form.modeIndex].value === 'normal'}}" class="form-group"><view class="label">淘汰末尾队数</view>
+      <input type="number" value="{{form.eliminateCount}}" disabled="{{!editable}}" data-field="eliminateCount" bindinput="onEliminationField" />
+    </view>
+    <block wx:if="{{eliminationModes[form.modeIndex].value === 'group'}}">
+      <view class="form-group"><view class="label">分组依据（本赛段 DT）</view>
+        <picker range="{{form.dtOptions}}" range-key="name" value="{{form.dtIndex}}" disabled="{{!editable || form.dtOptions.length === 1}}" data-field="dtIndex" bindchange="onEliminationField"><view class="field">{{form.dtOptions[form.dtIndex].name}}<icon-m name="expand_more" size="18" color="#444746" /></view></picker>
+      </view>
+      <view class="form-group"><view class="label">A 组（{{form.dtOptions[form.dtIndex].a}}）淘汰末尾队数</view>
+        <input type="number" value="{{form.eliminateACount}}" disabled="{{!editable}}" data-field="eliminateACount" bindinput="onEliminationField" />
+      </view>
+      <view class="form-group"><view class="label">B 组（{{form.dtOptions[form.dtIndex].b}}）淘汰末尾队数</view>
+        <input type="number" value="{{form.eliminateBCount}}" disabled="{{!editable}}" data-field="eliminateBCount" bindinput="onEliminationField" />
+      </view>
+      <view class="text-xs text-gray mb-2">所有仍在比赛的队伍签到且分组明确后，各组独立排名。填 0 表示该组不淘汰；名额超过组内队数时，该组全部淘汰，多余名额不转给另一组。未选 DT 或记录为“回转”的队伍会阻止结算。</view>
+    </block>
+    <view class="text-xs text-gray mb-2">按签到时间加本赛段净罚时排序，签到或罚时变动后实时重算，结束赛段后锁定。{{editable ? '' : '赛段已开始，只有管理员可以修改。'}}</view>
     <view class="te-label">状态（一般用「开始赛段 / 结束赛段」按钮切换，这里可手工修正）</view>
     <picker range="{{statusLabels}}" value="{{form.statusIndex < 0 ? 0 : form.statusIndex}}" bindchange="pickStatus"><view class="field">{{statusLabels[form.statusIndex]}}<icon-m name="expand_more" size="18" color="#444746" /></view></picker>
     <view class="te-label">赛段说明（所有幕后可见）</view>

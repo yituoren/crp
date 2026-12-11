@@ -24,18 +24,26 @@ Component({
   },
   lifetimes: {
     attached() {
-      this.off = race.subscribe(() => this.renderMembers());
+      this.requestVersion = 0;
+      this.memberRows = race.users;
+      this.off = race.subscribe(() => {
+        if (this.memberRows === race.users) return;
+        this.memberRows = race.users;
+        this.renderMembers();
+        if (this.data.tab === 'members') this.loadRequests();
+      });
       this.setData({ isHost: auth.isHost, isAdmin: auth.isAdmin });
       this.fill();
       this.renderMembers();
     },
-    detached() { this.off && this.off(); },
+    detached() { this.off && this.off(); this.requestVersion++; },
   },
   methods: {
     setTab(e) {
       const tab = e.currentTarget.dataset.tab;
+      if (tab !== 'members') this.requestVersion++;
       this.setData({ tab });
-      if (tab === 'members') { race.loadUsers().catch(() => {}); this.loadRequests(); }
+      if (tab === 'members') race.loadUsers().catch(() => this.loadRequests());
       if (tab === 'data' && auth.isAdmin) this.loadAudit();
     },
 
@@ -93,10 +101,13 @@ Component({
     },
     // join requests submitted with the invite code; approved users become crew
     async loadRequests() {
+      if (this.data.tab !== 'members') return;
+      const version = ++this.requestVersion;
       try {
         const rows = (await api('/join-requests')).requests;
+        if (version !== this.requestVersion) return;
         this.setData({ requests: rows.map((r) => ({ id: r.id, username: r.username, note: r.note || '-', time: fmtDateTime(r.created_at) })) });
-      } catch (e) { this.setData({ requests: [] }); }
+      } catch (err) { if (version === this.requestVersion) toast(err.message); }
     },
     async decide(e) {
       const { id, action } = e.currentTarget.dataset;
@@ -104,7 +115,7 @@ Component({
       if (action === 'reject' && !(await confirm('拒绝申请', `拒绝「${r.username}」的加入申请？对方可以再次申请。`, { danger: true, okText: '拒绝' }))) return;
       try {
         await api(`/join-requests/${id}/${action}`, { method: 'POST' });
-        await Promise.all([this.loadRequests(), race.loadUsers()]);
+        await race.loadUsers().catch(() => this.loadRequests());
         toast(action === 'approve' ? '已通过' : '已拒绝');
       } catch (err) { toast(err.message); }
     },

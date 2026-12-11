@@ -10,6 +10,7 @@
 .hint { display: flex; justify-content: space-between; align-items: center; }
 .section-title { display: flex; align-items: center; gap: 6px; font-size: 16px; font-weight: 600; color: var(--gray-900); }
 .station-leg { display: flex; flex-direction: column; gap: 12px; }
+.station-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .station-leg .alert { margin-bottom: 0; }
 .station-leg + .station-leg { border-top: 1px solid var(--gray-200); padding-top: 16px; }
 .empty-state { white-space: pre-line; }

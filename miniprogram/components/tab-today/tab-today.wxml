@@ -19,7 +19,10 @@
   <block wx:elif="{{role === 'station' && legs.length}}">
     <view class="my-head"><text class="badge badge-station">站点</text> 你本赛段驻守 {{legs.length}} 个环节：{{legNames}}</view>
     <view wx:for="{{legs}}" wx:key="id" class="station-leg">
-      <view class="section-title"><leg-tag type="{{item.type}}" full /><text>{{item.name}}</text></view>
+      <view class="station-heading">
+        <view class="section-title"><leg-tag type="{{item.type}}" full /><text>{{item.name}}</text></view>
+        <navigator class="btn btn-text btn-sm" url="{{item.detailUrl}}">环节详情 / 附件</navigator>
+      </view>
       <view wx:if="{{item.address}}" class="text-sm text-gray">地址：{{item.address}} <text wx:if="{{item.mapUrl}}" class="link" data-url="{{item.mapUrl}}" bindtap="openMap">复制地图链接</text></view>
       <view wx:if="{{item.open}}" class="text-sm text-gray">开放时间：{{item.open}}</view>
       <view wx:if="{{item.shop}}" class="text-sm text-gray">商店：{{item.shop}}</view>

@@ -29,14 +29,17 @@
     </view>
     <view wx:if="{{cutoffs.length}}" class="cl-section">
       <view class="cl-label">熔断</view>
-      <view wx:for="{{cutoffs}}" wx:key="id" class="cutoff-row">
-        <view class="cutoff-info">
-          <text class="cutoff-name">{{item.name}}</text>
-          <text class="text-xs text-gray">已用 {{item.used}} 次 · 间隔 {{item.interval}} 分钟</text>
+      <block wx:for="{{cutoffs}}" wx:key="id">
+        <view wx:if="{{item.firstInLeg}}" class="flex text-sm text-gray"><leg-tag type="{{item.legType}}" /><text>{{item.legName}}</text></view>
+        <view class="cutoff-row">
+          <view class="cutoff-info">
+            <text class="cutoff-name">{{item.name}}</text>
+            <text class="text-xs text-gray">已用 {{item.used}} 次 · 间隔 {{item.interval}} 分钟</text>
+          </view>
+          <button wx:if="{{item.ready}}" class="btn btn-tonal btn-sm cutoff-btn" disabled="{{!item.usable}}" data-id="{{item.id}}" bindtap="useCutoff">使用{{item.costText}}</button>
+          <button wx:else class="btn btn-tonal btn-sm cutoff-btn cutoff-wait" disabled>{{item.countdown}}</button>
         </view>
-        <button wx:if="{{item.ready}}" class="btn btn-tonal btn-sm cutoff-btn" disabled="{{!item.usable}}" data-id="{{item.id}}" bindtap="useCutoff">使用{{item.costText}}</button>
-        <button wx:else class="btn btn-tonal btn-sm cutoff-btn cutoff-wait" disabled>{{item.countdown}}</button>
-      </view>
+      </block>
     </view>
   </block>
 </view>

@@ -22,6 +22,7 @@ Component({
       // a station may cover several legs: in leg order
       const legs = my && my.role === 'station' ? ep.legs.filter((l) => (my.leg_ids || []).includes(l.id)).map((l) => ({
         id: l.id, type: l.type, name: legName(l), address: l.address, mapUrl: l.map_url,
+        detailUrl: `/pages/leg/leg?episodeId=${ep.id}&legId=${l.id}`,
         open: l.open_time || l.close_time ? `${l.open_time || '-'} ~ ${l.close_time || '-'}` : '',
         shop: moneyMode() === 'coin' && l.shop.length ? l.shop.map((s) => `${s.name} ${stockText(s)}`).join('；') : '',
         judge: l.judge_criteria || '',

@@ -83,11 +83,11 @@ Component({
         ((ep && ep.legs) || []).forEach((l) => {
           const p = race.progressOf(teamId, l.id);
           if (!p || !p.arrived_at || p.completed_at || !l.cutoffs.length) return;
-          l.cutoffs.forEach((cf) => {
+          l.cutoffs.forEach((cf, index) => {
             const ready = race.cutoffReadyAt(teamId, l, cf);
             const remain = ready === null ? 0 : ready - auth.nowMs;
             const cost = isCoin && cf.cost > 0 ? cf.cost : 0;
-            cutoffs.push({ id: cf.id, legId: l.id, legType: l.type, legName: legName(l), name: cf.name, used: race.cutoffUseCount(teamId, cf.id), interval: cf.interval_min, ready: remain <= 0, countdown: countdown(remain), cost, costText: cost ? ` · ${fmtMoney(cost)} ${moneyUnit()}` : '', usable: cutoffUsable });
+            cutoffs.push({ id: cf.id, firstInLeg: index === 0, legId: l.id, legType: l.type, legName: legName(l), name: cf.name, used: race.cutoffUseCount(teamId, cf.id), interval: cf.interval_min, ready: remain <= 0, countdown: countdown(remain), cost, costText: cost ? ` · ${fmtMoney(cost)} ${moneyUnit()}` : '', usable: cutoffUsable });
           });
         });
       }
@@ -147,7 +147,7 @@ Component({
       // a cutoff may be used in debt: the coins short become penalty at once (5 minutes each)
       const bal = tm.currency;
       const lack = Math.max(0, r.cost - bal);
-      const money = r.cost ? `，消耗 ${fmtMoney(r.cost)} ${moneyUnit()}\n当前余额 ${fmtMoney(bal)} → ${fmtMoney(lack ? 0 : bal - r.cost)}${lack ? `（欠 ${fmtMoney(lack)} ${moneyUnit()}，换成罚时 ${Math.ceil(lack) * 5} 分钟）` : ''}\n` : '。';
+      const money = r.cost ? `，消耗 ${fmtMoney(r.cost)} ${moneyUnit()}\n当前余额 ${fmtMoney(bal)} → ${fmtMoney(lack ? 0 : bal - r.cost)}${lack ? `（欠 ${fmtMoney(lack)} ${moneyUnit()}，换成中继站罚时 ${Math.ceil(lack) * 5} 分钟）` : ''}\n` : '。';
       if (!(await confirm('使用熔断', `「${tm.label}」在「${r.legName}」使用熔断「${r.name}」${money}使用后立即开始下一次倒计时。`))) return;
       try {
         await api(`/cutoffs/${r.id}/use`, { method: 'POST', body: { teamId: tm.id } });
