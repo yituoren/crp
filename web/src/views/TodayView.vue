@@ -9,6 +9,7 @@ import LegTag from '@/components/LegTag.vue';
 import RecordTable from '@/components/RecordTable.vue';
 import PenaltyPanel from '@/components/PenaltyPanel.vue';
 import LegExtraField from '@/components/LegExtraField.vue';
+import DtDuelPanel from '@/components/DtDuelPanel.vue';
 import TeamCurrencyPanel from '@/components/TeamCurrencyPanel.vue';
 import CurrencyOps from '@/components/CurrencyOps.vue';
 import CurrentLegCard from '@/components/CurrentLegCard.vue';
@@ -120,6 +121,7 @@ const legRows = computed(() => {
         <p v-if="l.open_time || l.close_time" class="text-sm text-gray">开放时间：{{ l.open_time || '-' }} ~ {{ l.close_time || '-' }}</p>
         <p v-if="moneyMode() === 'coin' && l.shop.length" class="text-sm text-gray">商店：{{ l.shop.map((s) => `${s.name} ${stockText(s)}`).join('；') }}</p>
         <div v-if="l.judge_criteria" class="alert alert-info pre">判定标准：{{ l.judge_criteria }}</div>
+        <DtDuelPanel :leg="l" />
         <RecordTable :leg="l" />
         <PenaltyPanel :leg-id="l.id" />
         <CurrencyOps :leg-id="l.id" />

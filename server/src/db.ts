@@ -527,3 +527,20 @@ if (getSetting('currency_unit') !== 'cent') {
 ensureColumn('episodes', 'eliminate_dt_leg_id', 'INTEGER');
 ensureColumn('episodes', 'eliminate_a_count', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('episodes', 'eliminate_b_count', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('legs', 'dt_group_duel', "INTEGER NOT NULL DEFAULT 0 CHECK (dt_group_duel = 0 OR (dt_group_duel = 1 AND type = 'DT'))");
+
+db.exec(`
+CREATE TABLE IF NOT EXISTS dt_duels (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  episode_id INTEGER NOT NULL REFERENCES episodes(id) ON DELETE CASCADE,
+  leg_id INTEGER NOT NULL REFERENCES legs(id) ON DELETE CASCADE,
+  group_key TEXT NOT NULL CHECK (group_key IN ('A', 'B')),
+  group_label TEXT NOT NULL,
+  team_a_id INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+  team_b_id INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+  winner_team_id INTEGER REFERENCES teams(id) ON DELETE CASCADE,
+  CHECK (team_a_id <> team_b_id),
+  CHECK (winner_team_id IS NULL OR winner_team_id IN (team_a_id, team_b_id))
+);
+CREATE INDEX IF NOT EXISTS idx_dt_duels_episode_leg ON dt_duels(episode_id, leg_id);
+`);

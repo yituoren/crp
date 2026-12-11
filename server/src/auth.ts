@@ -189,7 +189,7 @@ export function canManagePenalty(user: AuthUser, episodeId: number, teamId?: num
   return a.role === 'follow' && teamId !== undefined && a.team_id === teamId;
 }
 
-export function canUploadToLeg(user: AuthUser, episodeId: number, legId: number) {
+export function canManageStationLeg(user: AuthUser, episodeId: number, legId: number) {
   if (isHostRole(user.role)) return true;
   const a = getAssignment(episodeId, user.id);
   return a?.role === 'station' && a.legIds.includes(legId);

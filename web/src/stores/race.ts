@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue';
 import { api } from '@/api';
 import { useAuth } from './auth';
 import { useUi } from './ui';
-import { legName, type ShopItem, type CutoffUse, type TwistEffect, type Cutoff, type Announcement, type Assignment, type Episode, type LedgerEntry, type Penalty, type PitstopRow, type Progress, type Team, type User, type ItemLogEntry } from '@/types';
+import { legName, type DtDuel, type ShopItem, type CutoffUse, type TwistEffect, type Cutoff, type Announcement, type Assignment, type Episode, type LedgerEntry, type Penalty, type PitstopRow, type Progress, type Team, type User, type ItemLogEntry } from '@/types';
 
 
 export const useRace = defineStore('race', () => {
@@ -23,6 +23,7 @@ export const useRace = defineStore('race', () => {
   const shopItems = ref<ShopItem[]>([]);
   const cutoffUses = ref<CutoffUse[]>([]);
   const effects = ref<TwistEffect[]>([]);
+  const dtDuels = ref<DtDuel[]>([]);
   /** Twist effects that delayed the start of a team's leg (missile / 让路 / 让行), in the order they ran */
   const effectsOn = (teamId: number, legId: number) => effects.value.filter((e) => e.status === 'hit' && e.mode === 'delay_start' && e.target_team_id === teamId && e.leg_id === legId).sort((a, b) => (a.wait_from ?? '').localeCompare(b.wait_from ?? ''));
   /** The last of them (its end is when the team may start) */
@@ -326,9 +327,16 @@ export const useRace = defineStore('race', () => {
     if (!currentEpisode.value) return;
     assignments.value = (await api(`/episodes/${currentEpisode.value.id}/assignments`)).assignments;
   }
+  let progressRequest = 0;
+  let lastAppliedProgress = 0;
   async function loadProgress() {
     if (!currentEpisode.value) return;
-    const d = await api(`/episodes/${currentEpisode.value.id}/progress`);
+    const id = currentEpisode.value.id;
+    const request = ++progressRequest;
+    const d = await api(`/episodes/${id}/progress`);
+    if (currentEpisode.value?.id !== id || request < lastAppliedProgress) return;
+    lastAppliedProgress = request;
+    dtDuels.value = d.dtDuels ?? [];
     progress.value = d.progress; penalties.value = d.penalties; pitstop.value = d.pitstop; cutoffUses.value = d.cutoffUses ?? []; effects.value = d.effects ?? [];
   }
   async function loadLedger() {
@@ -348,9 +356,10 @@ export const useRace = defineStore('race', () => {
   }
   /** Switching events: clear the previous event's data */
   function reset() {
+    lastAppliedProgress = ++progressRequest;
     loaded.value = false;
     episodes.value = []; teams.value = []; users.value = []; announcements.value = [];
-    assignments.value = []; progress.value = []; effects.value = []; penalties.value = []; pitstop.value = []; ledger.value = [];
+    assignments.value = []; progress.value = []; dtDuels.value = []; effects.value = []; penalties.value = []; pitstop.value = []; ledger.value = [];
     lastReadId.value = 0;
     currentEpisodeId.value = Number(localStorage.getItem(epKey()) ?? 0) || 0;
   }
@@ -376,7 +385,7 @@ export const useRace = defineStore('race', () => {
   }
 
   return {
-    episodes, teams, users, announcements, shopItems, loadShopItems, unreadAnnouncements, markAnnouncementsRead, popupAnnouncements, dismissPopup, effects, effectsOn, effectOn, uturnOn, answerTwist, waitingUntil, waitLabel, statusIn, stoppedLabel, taskStart, startDelayed, legPenalty, currentEpisodeId, currentEpisode, assignments, progress, penalties, pitstop, ledger, loaded,
+    episodes, teams, users, announcements, shopItems, loadShopItems, unreadAnnouncements, markAnnouncementsRead, popupAnnouncements, dismissPopup, effects, effectsOn, effectOn, uturnOn, answerTwist, waitingUntil, waitLabel, statusIn, stoppedLabel, taskStart, startDelayed, legPenalty, currentEpisodeId, currentEpisode, assignments, progress, dtDuels, penalties, pitstop, ledger, loaded,
     aliveTeams, myAssignment, teamById, legById, lastEpisodeId, isLastEpisode, progressOf, isLocked, teamLocked, lockReason, structureEditable, cutoffUses, cutoffUseCount, cutoffReadyAt, parentOf, branchOf, branchLocked, canRecord, canEdit, canAdjustCurrency, canAdjustCurrencyFor, currencyLegIds, canManagePenalty, canManagePenaltyFor, canRevert, canEliminate, episodePending, episodeFinished, canUploadTo, blockReason, extraMissing, memberOptions,
     loadAll, reset, loadEpisodes, loadTeams, loadUsers, loadAnnouncements, loadAssignments, loadProgress, loadLedger, loadItemLog, itemLog, selectEpisode, invalidate,
   };

@@ -77,6 +77,8 @@
           <view class="form-group"><view class="label">选项 A</view><input value="{{form.detour_a}}" data-field="detour_a" bindinput="onField" /></view>
           <view class="form-group"><view class="label">选项 B</view><input value="{{form.detour_b}}" data-field="detour_b" bindinput="onField" /></view>
         </view>
+        <check-box checked="{{form.dt_group_duel}}" disabled="{{!editable}}" label="启用组内对决" bind:change="onGroupDuel" />
+        <view class="text-xs text-gray">主办或本站点人员可安排选择同一选项的两队对决，并记录胜方。</view>
       </view>
 
       <view class="lg-sec">
@@ -98,13 +100,14 @@
       <view wx:if="{{info.shop.length}}" class="lg-line flex">商店：<text wx:for="{{info.shop}}" wx:key="id" class="badge {{item.out ? '' : 'badge-info'}}">{{item.text}}</text></view>
       <view wx:if="{{info.elim}}" class="lg-line"><text class="badge badge-danger">淘汰 {{info.elim}} 队</text><text class="text-gray text-sm"> 突然死亡：所有队伍到达后，按开始时间加前面环节净罚时，最后到的 {{info.elim}} 队自动淘汰</text></view>
       <view wx:if="{{info.cutoffs.length}}" class="lg-line flex">熔断：<text wx:for="{{info.cutoffs}}" wx:key="index" class="badge badge-info">{{item}}</text></view>
-      <view wx:if="{{info.detour}}" class="lg-line">绕道：{{info.detour}}</view>
+      <view wx:if="{{info.detour}}" class="lg-line">绕道：{{info.detour}} <text wx:if="{{info.groupDuel}}" class="badge badge-info">组内对决</text></view>
       <view class="lg-sub">环节说明</view>
       <view class="pre {{info.description ? '' : 'text-gray'}}">{{info.description || '暂无说明'}}</view>
       <block wx:if="{{info.clue}}"><view class="lg-sub">线索原文</view><view class="alert pre">{{info.clue}}</view></block>
       <block wx:if="{{info.judge}}"><view class="lg-sub">判定标准</view><view class="alert alert-warning pre">{{info.judge}}</view></block>
     </view>
 
+    <dt-duels leg-id="{{leg.id}}" />
     <view class="card">
       <view class="card-header">附件 / 线索图片（{{attachments.length}}）</view>
       <view wx:if="{{!attachments.length}}" class="text-gray text-sm">暂无附件</view>

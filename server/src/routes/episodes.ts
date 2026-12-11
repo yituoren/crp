@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { all, get, run, tx, now, UPLOAD_DIR, fromCents } from '../db.js';
 import { fromMiniProgram, checkAttachmentName, miniAttachmentMime, submitImage, expirePendingImages } from '../wxsec.js';
-import { hostOnly, canUploadToLeg, isAdminRole, isHostRole, parseLegIds, type Env, type EventRow } from '../auth.js';
+import { hostOnly, canManageStationLeg, isAdminRole, isHostRole, parseLegIds, type Env, type EventRow } from '../auth.js';
 import { audit, body, str, int, intParam, notify, bad, notFound, forbidden, money, isoOrNull } from '../util.js';
 import { startEpisodeNow, departurePlan, previousEpisode, startBlockedReason, type EpisodeRow } from '../episodeStart.js';
 import { teamLabelMap } from './teams.js';
@@ -234,7 +234,7 @@ episodeRoutes.post('/episodes/:id/reset', hostOnly, (c) => {
   const ids = all<{ id: number; code: string }>('SELECT id, code FROM episodes WHERE event_id = ? AND (sort > ? OR (sort = ? AND id >= ?)) ORDER BY sort, id', eventId, ep.sort, ep.sort, id);
   tx(() => {
     for (const e of ids) {
-      for (const table of ['progress', 'penalties', 'pitstop_results', 'cutoff_uses', 'currency_ledger', 'item_log', 'twist_effects']) run(`DELETE FROM ${table} WHERE episode_id = ?`, e.id);
+      for (const table of ['progress', 'penalties', 'pitstop_results', 'cutoff_uses', 'currency_ledger', 'item_log', 'twist_effects', 'dt_duels']) run(`DELETE FROM ${table} WHERE episode_id = ?`, e.id);
       run("UPDATE episodes SET status = 'pending', started_at = NULL, finished_at = NULL, depart_base = NULL WHERE id = ?", e.id);
     }
     // Recompute balances from the remaining ledger (budget issues, purchases and cutoffs are all ledger rows)
@@ -278,6 +278,12 @@ function legFields(b: any, before?: any) {
   const f = legFieldsRaw(b, before);
   if (f.can_eliminate && f.eliminate_count < 1) throw bad('勾选了可淘汰，请填写淘汰队数');
   if (!f.can_eliminate) f.eliminate_count = 0;
+  if (b.dt_group_duel !== undefined && ![true, false, 1, 0].includes(b.dt_group_duel)) throw bad('DT 组内对决开关无效');
+  if (f.type !== 'DT' && b.dt_group_duel) throw bad('只有 DT 环节可以开启组内对决');
+  if (f.dt_group_duel) {
+    const a = f.detour_a || 'A', b = f.detour_b || 'B';
+    if (a === b || a === '回转' || b === '回转') throw bad('组内对决需要两个不同的 DT 选项，且不能使用“回转”作为选项');
+  }
   return f;
 }
 function legFieldsRaw(b: any, before?: any) {
@@ -307,6 +313,7 @@ function legFieldsRaw(b: any, before?: any) {
     close_time: pick('close_time', 50),
     detour_a: pick('detour_a', 100),
     detour_b: pick('detour_b', 100),
+    dt_group_duel: type === 'DT' ? Number(b.dt_group_duel ?? before?.dt_group_duel ?? 0) : 0,
   };
 }
 
@@ -325,9 +332,9 @@ episodeRoutes.post('/episodes/:id/legs', hostOnly, async (c) => {
   const r = tx(() => {
     if (ps) run('UPDATE legs SET sort = sort + 1 WHERE episode_id = ? AND sort >= ?', episodeId, ps.sort);
     const inserted = run(
-      `INSERT INTO legs(episode_id, sort, type, name, description, address, map_url, clue_text, judge_criteria, open_time, close_time, detour_a, detour_b, needs_staff, record_mode, cutoff_start, cutoff_interval, shop_open, can_eliminate, eliminate_count)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      episodeId, sort, f.type, f.name, f.description, f.address, f.map_url, f.clue_text, f.judge_criteria, f.open_time, f.close_time, f.detour_a, f.detour_b, f.needs_staff, f.record_mode, f.cutoff_start, f.cutoff_interval, f.shop_open, f.can_eliminate, f.eliminate_count,
+      `INSERT INTO legs(episode_id, sort, type, name, description, address, map_url, clue_text, judge_criteria, open_time, close_time, detour_a, detour_b, dt_group_duel, needs_staff, record_mode, cutoff_start, cutoff_interval, shop_open, can_eliminate, eliminate_count)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      episodeId, sort, f.type, f.name, f.description, f.address, f.map_url, f.clue_text, f.judge_criteria, f.open_time, f.close_time, f.detour_a, f.detour_b, f.dt_group_duel, f.needs_staff, f.record_mode, f.cutoff_start, f.cutoff_interval, f.shop_open, f.can_eliminate, f.eliminate_count,
     );
     validateBranchPlacement(episodeId);
     return inserted;
@@ -345,11 +352,11 @@ episodeRoutes.put('/legs/:id', hostOnly, async (c) => {
   if (b.type !== undefined && b.type !== before.type && (fixed || b.type === 'SL' || b.type === 'PS')) throw bad('Starting Line 与中继站的类型固定，不能改成或改自其他类型');
   const f = legFields(b, before);
   if (get('SELECT 1 FROM episodes WHERE eliminate_dt_leg_id = ?', id) && (f.type !== 'DT' || f.detour_a !== before.detour_a || f.detour_b !== before.detour_b)) throw bad('该 DT 正用于分组淘汰，请先关闭或更换分组淘汰设置再修改类型或选项');
-  if (f.type !== before.type || !!f.can_eliminate !== !!before.can_eliminate || f.eliminate_count !== before.eliminate_count || !!f.shop_open !== !!before.shop_open) assertStructureEditable(c, before.episode_id);
+  if (f.type !== before.type || f.dt_group_duel !== before.dt_group_duel || !!f.can_eliminate !== !!before.can_eliminate || f.eliminate_count !== before.eliminate_count || !!f.shop_open !== !!before.shop_open) assertStructureEditable(c, before.episode_id);
   tx(() => {
   run(
-    `UPDATE legs SET type=?, name=?, description=?, address=?, map_url=?, clue_text=?, judge_criteria=?, open_time=?, close_time=?, detour_a=?, detour_b=?, needs_staff=?, record_mode=?, cutoff_start=?, cutoff_interval=?, shop_open=?, can_eliminate=?, eliminate_count=? WHERE id=?`,
-    f.type, f.name, f.description, f.address, f.map_url, f.clue_text, f.judge_criteria, f.open_time, f.close_time, f.detour_a, f.detour_b, f.needs_staff, f.record_mode, f.cutoff_start, f.cutoff_interval, f.shop_open, f.can_eliminate, f.eliminate_count, id,
+    `UPDATE legs SET type=?, name=?, description=?, address=?, map_url=?, clue_text=?, judge_criteria=?, open_time=?, close_time=?, detour_a=?, detour_b=?, dt_group_duel=?, needs_staff=?, record_mode=?, cutoff_start=?, cutoff_interval=?, shop_open=?, can_eliminate=?, eliminate_count=? WHERE id=?`,
+    f.type, f.name, f.description, f.address, f.map_url, f.clue_text, f.judge_criteria, f.open_time, f.close_time, f.detour_a, f.detour_b, f.dt_group_duel, f.needs_staff, f.record_mode, f.cutoff_start, f.cutoff_interval, f.shop_open, f.can_eliminate, f.eliminate_count, id,
   );
   validateBranchPlacement(before.episode_id);
   });
@@ -503,7 +510,7 @@ episodeRoutes.post('/legs/:id/attachments', async (c) => {
   const leg = get('SELECT * FROM legs WHERE id = ?', legId);
   if (!leg) throw notFound('环节不存在');
   const user = c.get('user');
-  if (!canUploadToLeg(user, leg.episode_id, legId)) throw forbidden('只有主办或本站点人员可以上传附件');
+  if (!canManageStationLeg(user, leg.episode_id, legId)) throw forbidden('只有主办或本站点人员可以上传附件');
   const form = await c.req.parseBody();
   const file = form['file'];
   if (!(file instanceof File)) throw bad('缺少文件');
@@ -543,7 +550,7 @@ episodeRoutes.delete('/attachments/:id', async (c) => {
   const att = get('SELECT a.*, l.episode_id FROM attachments a JOIN legs l ON l.id = a.leg_id WHERE a.id = ?', id);
   if (!att) throw notFound('附件不存在');
   const user = c.get('user');
-  if (!canUploadToLeg(user, att.episode_id, att.leg_id)) throw forbidden('无权删除该附件');
+  if (!canManageStationLeg(user, att.episode_id, att.leg_id)) throw forbidden('无权删除该附件');
   removeAttachmentFiles([att as { path: string }]);
   run('DELETE FROM attachments WHERE id = ?', id);
   audit(user, 'delete', 'attachment', id, { legId: att.leg_id, filename: att.filename });

@@ -27,6 +27,7 @@
       <view wx:if="{{item.open}}" class="text-sm text-gray">开放时间：{{item.open}}</view>
       <view wx:if="{{item.shop}}" class="text-sm text-gray">商店：{{item.shop}}</view>
       <view wx:if="{{item.judge}}" class="alert pre">判定标准：{{item.judge}}</view>
+      <dt-duels leg-id="{{item.id}}" flat />
       <record-list leg-id="{{item.id}}" />
       <penalty-panel leg-id="{{item.id}}" flat />
       <currency-ops leg-id="{{item.id}}" flat />

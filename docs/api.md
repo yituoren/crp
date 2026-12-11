@@ -87,7 +87,7 @@ All endpoints live under `/api`. Requests and responses are JSON unless noted. E
 
 ¹ After an episode has started (running or finished) these are admin only.
 
-Leg fields: `type` (one of `SL RI TI DT RB FF Union Shuffle UT YD SB FO Trap SQ PS`), `name`, `description`, `address`, `map_url`, `clue_text`, `judge_criteria`, `open_time`, `close_time`, `detour_a`, `detour_b`, `can_eliminate`, `eliminate_count`. In `GET /episodes` each leg also carries `cutoffs` and `shop: [{ id, item_id, name, price, quantity, sold, remaining }]` (`remaining` = quantity minus non-reverted purchases on that leg, null when unlimited); `shop_open` is read-only and set by `PUT /legs/:id/shop`. A side quest (`SQ`) must directly follow a main leg.
+Leg fields: `type` (one of `SL RI TI DT RB FF Union Shuffle UT YD SB FO Trap SQ PS`), `name`, `description`, `address`, `map_url`, `clue_text`, `judge_criteria`, `open_time`, `close_time`, `detour_a`, `detour_b`, `dt_group_duel` (DT only, default off, editable under rule ¹), `can_eliminate`, `eliminate_count`. In `GET /episodes` each leg also carries `cutoffs` and `shop: [{ id, item_id, name, price, quantity, sold, remaining }]` (`remaining` = quantity minus non-reverted purchases on that leg, null when unlimited); `shop_open` is read-only and set by `PUT /legs/:id/shop`. A side quest (`SQ`) must directly follow a main leg.
 
 ## Teams
 
@@ -112,7 +112,10 @@ Leg fields: `type` (one of `SL RI TI DT RB FF Union Shuffle UT YD SB FO Trap SQ 
 
 | Method | Path | Role | Body / notes |
 |---|---|---|---|
-| GET | `/episodes/:id/progress` | member | `{ progress, penalties, pitstop, cutoffUses }` |
+| GET | `/episodes/:id/progress` | member | `{ progress, penalties, pitstop, cutoffUses, effects, dtDuels }` |
+| POST | `/legs/:id/dt-duels` | host / assigned station | `{ teamAId, teamBId }` pairs two eligible teams in the same DT option and returns `{ id }`. A team may have one undecided match per leg. |
+| PUT | `/legs/:id/dt-duels/:duelId` | host / assigned station | `{ winnerTeamId, previousWinnerTeamId }` records or corrects the winner. Pass `null` as the previous winner for an undecided match. A competing result returns 409. |
+| DELETE | `/legs/:id/dt-duels/:duelId` | host / assigned station | Cancels a pairing or removes an incorrect result. |
 | POST | `/progress` | host / follow of the team | `{ episodeId, teamId, legId, action, at?, value? }` — actions: `complete`, `arrive` (side quest start), `undo_complete`, `undo_arrive` (host), `detour`, `roadblock`, `ff`, `target`, `note` |
 | PUT | `/progress/:episodeId/:teamId/:legId` | host / follow | `{ arrivedAt, completedAt, detourChoice, roadblockBy, ffResult, targetTeamId, note }` |
 | POST | `/episodes/:id/penalties` | host / station on its own legs / follow of the team | `{ teamId, legId (0 = other, hosts only), minutes (negative = time credit), reason }` |

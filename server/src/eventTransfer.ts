@@ -50,6 +50,7 @@ function selectEventTables(eventId: number): Record<string, Row[]> {
     teams: all('SELECT * FROM teams WHERE event_id = ? ORDER BY id', eventId),
     assignments: all(`SELECT * FROM assignments WHERE episode_id IN (${ep}) ORDER BY id`, eventId),
     progress: all(`SELECT * FROM progress WHERE episode_id IN (${ep}) ORDER BY id`, eventId),
+    dt_duels: all(`SELECT * FROM dt_duels WHERE episode_id IN (${ep}) ORDER BY id`, eventId),
     penalties: all(`SELECT * FROM penalties WHERE episode_id IN (${ep}) ORDER BY id`, eventId),
     pitstop_results: all(`SELECT * FROM pitstop_results WHERE episode_id IN (${ep}) ORDER BY id`, eventId),
     currency_ledger: all(`SELECT * FROM currency_ledger WHERE team_id IN (${tm}) ORDER BY id`, eventId),
@@ -154,6 +155,7 @@ export function importEvent(d: Dump, me: AuthUser): { id: number; hash: string; 
     // A pending episode whose scheduled start has passed would auto-start immediately: drop the stale schedule
     copy('episodes', (r) => ({ ...r, event_id: evId, start_at: r.status === 'pending' && r.start_at && r.start_at <= nowIso ? null : r.start_at }));
     copy('legs', (r) => ({ ...r, episode_id: ref('episodes', r.episode_id) }));
+    relink('episodes', 'eliminate_dt_leg_id', 'legs');
     copy('leg_cutoffs', (r) => ({ ...r, leg_id: ref('legs', r.leg_id) }));
     copy('leg_tips', (r) => ({ ...r, leg_id: ref('legs', r.leg_id) }));
     copy('leg_shop_items', (r) => { const leg = ref('legs', r.leg_id), item = ref('shop_items', r.shop_item_id); return leg && item ? { ...r, leg_id: leg, shop_item_id: item } : null; });
@@ -174,6 +176,10 @@ export function importEvent(d: Dump, me: AuthUser): { id: number; hash: string; 
       return { ...r, leg_id: leg, path: stored, uploaded_by: mapUser(r.uploaded_by) };
     });
     copy('teams', (r) => ({ ...r, event_id: evId, eliminated_leg_id: ref('legs', r.eliminated_leg_id), locked_from_leg_id: ref('legs', r.locked_from_leg_id) }));
+    copy('dt_duels', (r) => ({
+      ...r, episode_id: ref('episodes', r.episode_id), leg_id: ref('legs', r.leg_id),
+      team_a_id: ref('teams', r.team_a_id), team_b_id: ref('teams', r.team_b_id), winner_team_id: ref('teams', r.winner_team_id),
+    }));
     copy('assignments', (r) => {
       const user = mapUser(r.user_id);
       if (!user) return null;

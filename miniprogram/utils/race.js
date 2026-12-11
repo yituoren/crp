@@ -10,7 +10,7 @@ const ACK_KEY = 'crp.ackedDepartureNotices';
 
 const race = {
   episodes: [], teams: [], users: [], announcements: [], shopItems: [],
-  currentEpisodeId: 0, assignments: [], progress: [], penalties: [], pitstop: [], ledger: [], itemLog: [], cutoffUses: [], effects: [],
+  currentEpisodeId: 0, assignments: [], progress: [], dtDuels: [], penalties: [], pitstop: [], ledger: [], itemLog: [], cutoffUses: [], effects: [],
   lastReadId: 0, loaded: false,
   // derived indexes, rebuilt after loads
   teamById: new Map(), legById: new Map(), legOrderIndex: new Map(),
@@ -325,10 +325,15 @@ race.loadAssignments = async () => {
   race.assignments = (await api(`/episodes/${ep.id}/assignments`)).assignments;
   changed();
 };
+let progressRequest = 0;
+let lastAppliedProgress = 0;
 race.loadProgress = async () => {
   const ep = race.currentEpisode(); if (!ep) return;
+  const request = ++progressRequest;
   const d = await api(`/episodes/${ep.id}/progress`);
-  Object.assign(race, { progress: d.progress, penalties: d.penalties, pitstop: d.pitstop, cutoffUses: d.cutoffUses || [], effects: d.effects || [] });
+  if (request < lastAppliedProgress || ep.id !== (race.currentEpisode() || {}).id) return;
+  lastAppliedProgress = request;
+  Object.assign(race, { progress: d.progress, dtDuels: d.dtDuels || [], penalties: d.penalties, pitstop: d.pitstop, cutoffUses: d.cutoffUses || [], effects: d.effects || [] });
   changed();
 };
 race.loadLedger = async () => {
@@ -346,7 +351,8 @@ race.loadAll = async () => {
 };
 /** Entering another event: clear the previous one */
 race.reset = () => {
-  Object.assign(race, { loaded: false, episodes: [], teams: [], users: [], announcements: [], assignments: [], progress: [], effects: [], penalties: [], pitstop: [], ledger: [], itemLog: [], cutoffUses: [], lastReadId: 0 });
+  lastAppliedProgress = ++progressRequest;
+  Object.assign(race, { loaded: false, episodes: [], teams: [], users: [], announcements: [], assignments: [], progress: [], dtDuels: [], effects: [], penalties: [], pitstop: [], ledger: [], itemLog: [], cutoffUses: [], lastReadId: 0 });
   race.currentEpisodeId = Number(wx.getStorageSync(epKey()) || 0);
   rebuild();
 };

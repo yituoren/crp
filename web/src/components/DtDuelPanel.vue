@@ -1,0 +1,102 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue';
+import { api } from '@/api';
+import { useAuth } from '@/stores/auth';
+import { useRace } from '@/stores/race';
+import { useUi } from '@/stores/ui';
+import type { DtDuel, Leg } from '@/types';
+
+const props = defineProps<{ leg: Leg }>();
+const race = useRace();
+const auth = useAuth();
+const ui = useUi();
+const teamAId = ref<number | null>(null);
+const teamBId = ref<number | null>(null);
+const busy = ref(false);
+const enabled = computed(() => props.leg.type === 'DT' && !!props.leg.dt_group_duel);
+const duels = computed(() => race.dtDuels.filter(d => d.leg_id === props.leg.id));
+const canManage = computed(() => {
+  if (race.currentEpisode?.id !== props.leg.episode_id) return false;
+  if (auth.isAdmin) return true;
+  const a = race.myAssignment;
+  return race.currentEpisode.status === 'running' && (auth.isHost || (a?.episode_id === props.leg.episode_id && a.role === 'station' && a.leg_ids.includes(props.leg.id)));
+});
+
+const candidates = computed(() => {
+  const busyTeams = new Set(duels.value.filter(d => d.winner_team_id === null).flatMap(d => [d.team_a_id, d.team_b_id]));
+  const a = props.leg.detour_a || 'A';
+  const b = props.leg.detour_b || 'B';
+  return race.aliveTeams.flatMap(team => {
+    const p = race.progressOf(team.id, props.leg.id);
+    const choice = p?.detour_choice;
+    if (!p?.arrived_at || !choice || choice === '回转' || a === b || busyTeams.has(team.id)) return [];
+    const group = choice === a ? 'A' : choice === b ? 'B' : null;
+    return group ? [{ value: team.id, label: `${team.label} · ${group} 组（${choice}）`, group }] : [];
+  });
+});
+const first = computed(() => candidates.value.find(t => t.value === teamAId.value));
+const opponents = computed(() => candidates.value.filter(t => t.group === first.value?.group && t.value !== teamAId.value));
+const validPair = computed(() => !!first.value && opponents.value.some(t => t.value === teamBId.value));
+const teamLabel = (id: number) => race.teamById.get(id)?.label ?? `队伍 #${id}`;
+
+async function change(method: 'POST' | 'PUT' | 'DELETE', duelId?: number, body?: object) {
+  if (busy.value || !canManage.value) return;
+  busy.value = true;
+  try {
+    await api(`/legs/${props.leg.id}/dt-duels${duelId === undefined ? '' : '/' + duelId}`, { method, body, retries: 0 });
+    if (method === 'POST') { teamAId.value = null; teamBId.value = null; }
+  } catch (e) { ui.error(e); }
+  // A conflicting edit or lost response may already have changed the standings.
+  try { await race.loadProgress(); }
+  catch (e) { ui.error(e); }
+  finally { busy.value = false; }
+}
+async function recordWinner(d: DtDuel, id: number) {
+  if (id === d.winner_team_id) return;
+  if (d.winner_team_id !== null && !(await ui.confirm('更正胜方', `将胜方由「${teamLabel(d.winner_team_id)}」改为「${teamLabel(id)}」？`))) return;
+  await change('PUT', d.id, { winnerTeamId: id, previousWinnerTeamId: d.winner_team_id });
+}
+async function remove(d: DtDuel) {
+  if (await ui.confirm('撤销对局', `撤销「${teamLabel(d.team_a_id)}」与「${teamLabel(d.team_b_id)}」的这场对决？`, { danger: true, okText: '撤销' })) {
+    await change('DELETE', d.id);
+  }
+}
+</script>
+
+<template>
+  <section v-if="enabled || duels.length" class="card">
+    <div class="card-header">组内对决</div>
+    <div v-if="enabled && canManage" class="mb-2">
+      <div class="flex">
+        <MSelect :model-value="first?.value" outlined placeholder="选择队伍" :options="candidates" :disabled="busy"
+          @update:model-value="teamAId = Number($event); teamBId = null" />
+        <MSelect :model-value="validPair ? teamBId : null" outlined placeholder="选择同组对手" :options="opponents" :disabled="!first || busy"
+          @update:model-value="teamBId = Number($event)" />
+        <button class="btn btn-sm" :disabled="!validPair || busy" @click="change('POST', undefined, { teamAId, teamBId })">安排对决</button>
+      </div>
+      <p v-if="!candidates.length" class="text-sm text-gray mt-1">暂无可配对队伍。队伍到达本环节并选择绕道选项后，可参加组内对决。</p>
+      <p v-else-if="first && !opponents.length" class="text-sm text-gray mt-1">本组暂无可配对的对手。</p>
+    </div>
+    <div v-if="!duels.length" class="text-sm text-gray">暂无对局记录</div>
+    <ul v-else class="dt-duels">
+      <li v-for="d in duels" :key="d.id" class="flex-between">
+        <div>
+          <div class="text-xs text-gray">{{ d.group_key }} 组 · {{ d.group_label }}</div>
+          <strong>{{ teamLabel(d.team_a_id) }} 对 {{ teamLabel(d.team_b_id) }}</strong>
+          <div class="text-sm">{{ d.winner_team_id === null ? '待记录胜方' : `胜方：${teamLabel(d.winner_team_id)}` }}</div>
+        </div>
+        <div v-if="canManage" class="flex">
+          <MSelect :model-value="null" sm :placeholder="d.winner_team_id === null ? '记录胜方' : '更正胜方'" :disabled="busy"
+            :options="[d.team_a_id, d.team_b_id].map(id => ({ value: id, label: teamLabel(id) }))" @update:model-value="recordWinner(d, Number($event))" />
+          <button class="btn btn-sm btn-text btn-text-danger" :disabled="busy" @click="remove(d)">撤销</button>
+        </div>
+      </li>
+    </ul>
+  </section>
+</template>
+
+<style scoped>
+.dt-duels { list-style: none; padding: 0; margin: 0; }
+.dt-duels > li { padding: 8px 0; }
+.dt-duels > li + li { border-top: 1px solid var(--gray-200); }
+</style>

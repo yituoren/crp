@@ -72,6 +72,7 @@ Page({
         elim: leg.can_eliminate ? leg.eliminate_count : 0,
         cutoffs: leg.cutoffs.map((c) => `${c.name} · ${fmtDurMs(c.start_min * 60000)} 起 · 每 ${fmtDurMs(c.interval_min * 60000)}${isCoin && c.cost ? ` · ${c.cost} 币` : ''}`),
         detour: leg.type === 'DT' ? `A「${leg.detour_a || '未填写'}」 / B「${leg.detour_b || '未填写'}」` : '',
+        groupDuel: leg.type === 'DT' && !!leg.dt_group_duel,
         description: leg.description, clue: leg.clue_text, judge: leg.judge_criteria,
       },
       attachments: leg.attachments.map((a) => ({ id: a.id, name: a.filename, meta: `${fmtSize(a.size)} · ${fmtDateTime(a.created_at)}`, mime: a.mime, url: a.url })),
@@ -83,8 +84,9 @@ Page({
   fill(l) {
     const cutoffs = (l.cutoffs || []).map((c) => ({ id: c.id, name: c.name, start: String(c.start_min), interval: String(c.interval_min), cost: c.cost ? String(c.cost) : '' }));
     this.savedCutoffs = JSON.stringify(cutoffs);
+    this.savedGroupDuel = !!l.dt_group_duel;
     this.setData({
-      form: { type: l.type, name: l.name, description: l.description, address: l.address, map_url: l.map_url, clue_text: l.clue_text, judge_criteria: l.judge_criteria || '', open_time: l.open_time, close_time: l.close_time, detour_a: l.detour_a, detour_b: l.detour_b, can_eliminate: !!l.can_eliminate, eliminate_count: l.eliminate_count ? String(l.eliminate_count) : '' },
+      form: { type: l.type, name: l.name, description: l.description, address: l.address, map_url: l.map_url, clue_text: l.clue_text, judge_criteria: l.judge_criteria || '', open_time: l.open_time, close_time: l.close_time, detour_a: l.detour_a, detour_b: l.detour_b, dt_group_duel: this.savedGroupDuel, can_eliminate: !!l.can_eliminate, eliminate_count: l.eliminate_count ? String(l.eliminate_count) : '' },
       typeIndex: Math.max(0, TYPES.indexOf(l.type)),
       cutoffs,
       shop: (l.shop || []).map((s) => ({ itemId: s.item_id, quantity: s.quantity === null ? '' : String(s.quantity), sold: s.sold, index: race.shopItems.findIndex((it) => it.id === s.item_id) })),
@@ -96,6 +98,7 @@ Page({
   touch(patch) { this.setData(Object.assign({ dirty: true }, patch)); },
   onField(e) { this.touch({ [`form.${e.currentTarget.dataset.field}`]: e.detail.value }); },
   pickType(e) { const i = Number(e.detail.value); this.touch({ typeIndex: i, 'form.type': TYPES[i] }); },
+  onGroupDuel(e) { this.touch({ 'form.dt_group_duel': e.detail.checked }); },
   onElim(e) { this.touch({ 'form.can_eliminate': e.detail.checked, 'form.eliminate_count': e.detail.checked ? this.data.form.eliminate_count : '' }); },
   addCutoff() { this.touch({ cutoffs: this.data.cutoffs.concat([{ id: 0, name: '', start: '0', interval: '0', cost: '' }]) }); },
   removeCutoff(e) { const c = this.data.cutoffs.slice(); c.splice(Number(e.currentTarget.dataset.i), 1); this.touch({ cutoffs: c }); },
@@ -117,8 +120,11 @@ Page({
     const rows = this.data.shop.filter((r) => r.itemId !== '');
     if (rows.some((r) => r.quantity !== '' && !(Number.isInteger(Number(r.quantity)) && Number(r.quantity) >= 0))) { toast('商品数量必须是非负整数，留空表示不限'); return; }
     const shopItems = rows.map((r) => ({ item_id: r.itemId, quantity: r.quantity === '' ? null : Number(r.quantity) }));
+    const { dt_group_duel, ...fields } = f;
+    const body = Object.assign(fields, { eliminate_count: f.eliminate_count === '' ? '' : Number(f.eliminate_count) });
+    if (f.type === 'DT' && this.data.editable && dt_group_duel !== this.savedGroupDuel) body.dt_group_duel = dt_group_duel;
     try {
-      await api(`/legs/${this.legId}`, { method: 'PUT', body: Object.assign({}, f, { eliminate_count: f.eliminate_count === '' ? '' : Number(f.eliminate_count) }) });
+      await api(`/legs/${this.legId}`, { method: 'PUT', body });
       if (this.data.cutoffEditable && JSON.stringify(this.data.cutoffs) !== this.savedCutoffs) await api(`/legs/${this.legId}/cutoffs`, { method: 'PUT', body: { items } });
       if (this.data.editable && this.data.isCoin) await api(`/legs/${this.legId}/shop`, { method: 'PUT', body: { items: shopItems } });
       this.setData({ dirty: false });

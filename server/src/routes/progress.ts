@@ -8,8 +8,10 @@ import { addLedgerEntry, revertLedgerEntry } from './ledger.js';
 import { episodeInEvent } from './episodes.js';
 import { prevEndTime, emptyProgress, chainAfterComplete, upsertProgress, chainedStart, taskStartMs, pitstopNet } from '../progressCore.js';
 import { onArrival, onLegCompleted, listEffects, answerOptions, answerEffect, assertCanAnswer, type Effect } from '../twist.js';
+import { dtDuelRoutes, listDtDuels } from './dtDuels.js';
 
 export const progressRoutes = new Hono<Env>();
+progressRoutes.route('/', dtDuelRoutes);
 
 /** Only these leg types are mandatory for every team; Fast Forward / Speed Bump / U-Turn / Yield / Face Off affect some teams only */
 const MANDATORY_TYPES = new Set(['SL', 'RI', 'TI', 'DT', 'RB', 'Union', 'Shuffle', 'Trap', 'PS']);
@@ -114,7 +116,7 @@ export function listPenalties(episodeId: number) {
 progressRoutes.get('/episodes/:id/progress', (c) => {
   const episodeId = intParam(c, 'id');
   episodeInEvent(c, episodeId);
-  return c.json({ progress: listProgress(episodeId), penalties: listPenalties(episodeId), pitstop: pitstopRows(episodeId), cutoffUses: listCutoffUses(episodeId), effects: effectsFor(episodeId) });
+  return c.json({ progress: listProgress(episodeId), penalties: listPenalties(episodeId), pitstop: pitstopRows(episodeId), cutoffUses: listCutoffUses(episodeId), effects: effectsFor(episodeId), dtDuels: listDtDuels(episodeId) });
 });
 
 /** Twist effects of the episode, each with the answers its target can still give (shield / reflect) */
