@@ -11,6 +11,7 @@ import { twistAfterComplete, listEffects, answerOptions, answerEffect, assertCan
 import { finishQueuedDuel, undoQueuedDuel, listDuelQueues, syncDuelEpisode } from '../duelQueue.js';
 import { hasDuelPass, usesDuelQueue } from '../duelProgress.js';
 import { dtDuelRoutes, listDtDuels } from './dtDuels.js';
+import { assertSameRoute, assertTeamLeg, nextTeamLeg, teamLegs, type RouteGroup } from '../teamRoute.js';
 
 export const progressRoutes = new Hono<Env>();
 progressRoutes.route('/', dtDuelRoutes);
@@ -23,7 +24,7 @@ const MANDATORY_TYPES = new Set(['SL', 'RI', 'TI', 'DT', 'RB', 'Union', 'Shuffle
  * Returns the names of unfinished legs (empty = ok). After a successful Fast Forward later legs are not required.
  */
 export function missingPrerequisites(episodeId: number, teamId: number, legId: number, queuedOnly = false): string[] {
-  const legs = all<{ id: number; type: string; name: string; duel_wait_min: number | null; dt_group_duel: number }>('SELECT id, type, name, duel_wait_min, dt_group_duel FROM legs WHERE episode_id = ? ORDER BY sort, id', episodeId);
+  const legs = teamLegs(episodeId, teamId);
   const idx = legs.findIndex((l) => l.id === legId);
   if (idx <= 0) return [];
   const prog = new Map(all('SELECT leg_id, completed_at, ff_result FROM progress WHERE episode_id = ? AND team_id = ?', episodeId, teamId).map((p) => [p.leg_id, p]));
@@ -31,11 +32,26 @@ export function missingPrerequisites(episodeId: number, teamId: number, legId: n
   for (let i = 0; i < idx; i++) {
     const l = legs[i]!;
     const p = prog.get(l.id);
-    if (l.type === 'FF' && p?.ff_result === 'success') return []; // successful Fast Forward: let it through
+    if (l.type === 'FF' && p?.ff_result === 'success') {
+      if (!l.route_group) return [];
+      if (p.completed_at) return missing; // skip only the remaining legs on this route
+    }
     if (!usesDuelQueue(l) && (queuedOnly || !MANDATORY_TYPES.has(l.type))) continue;
     if (!p?.completed_at) missing.push(l.type === 'RI' ? `→ ${l.name}` : l.name);
   }
   return missing;
+}
+
+function assertNoLaterCompletion(episodeId: number, teamId: number, legId: number, checkManual: boolean) {
+  const later = all(
+    `SELECT l.name FROM progress p JOIN legs l ON l.id = p.leg_id
+     WHERE p.episode_id = ? AND p.team_id = ? AND l.sort > (SELECT sort FROM legs WHERE id = ?)
+       AND p.completed_at IS NOT NULL AND l.type != 'SQ'`, episodeId, teamId, legId);
+  if (later.length) throw bad(`后面的环节已有记录（${later.map((r) => r.name).join('、')}），请先撤销后面的`);
+  // A manual pit-stop check-in is stored separately from the normal progress rows.
+  if (checkManual && get('SELECT 1 FROM pitstop_results WHERE episode_id=? AND team_id=? AND checkin_at IS NOT NULL', episodeId, teamId)) {
+    throw bad('请先撤销中继站签到，再撤销前面的环节');
+  }
 }
 
 export function listCutoffUses(episodeId: number) {
@@ -67,6 +83,7 @@ progressRoutes.post('/cutoffs/:id/use', async (c) => {
   if (!isAdminRole(user.role) && episode.status === 'pending') throw bad(`${episode.code} 尚未开始`);
   { const r = editLockReason(user, episode as { status: string; code: string }, team); if (r) throw forbidden(r); }
   if (!canRecordProgress(user, episode.id, teamId, leg.id)) throw forbidden('只有主办或该队伍的跟队可以使用熔断');
+  assertTeamLeg(episode.id, teamId, leg.id);
   const ready = cutoffReadyAt(teamId, leg, cf);
   if (ready === null) throw bad('该队伍不在此环节进行中');
   const nowMs = Date.now();
@@ -154,6 +171,7 @@ progressRoutes.post('/progress', async (c) => {
   const leg = get<any>('SELECT * FROM legs WHERE id = ? AND episode_id = ?', legId, episodeId);
   if (!leg) throw notFound('环节不存在');
   if (action === 'single') action = 'complete'; // old-client compatibility: every leg records start / end
+  const route = assertTeamLeg(episodeId, teamId, legId);
   const episode = get<{ status: string; code: string }>('SELECT status, code FROM episodes WHERE id = ?', episodeId)!;
   if (!isAdminRole(user.role) && episode.status === 'pending') throw bad(`${episode.code} 尚未开始，开始赛段后才能记录`);
   { const r = editLockReason(user, episode, null); if (r) throw forbidden(r); }
@@ -167,12 +185,7 @@ progressRoutes.post('/progress', async (c) => {
     if (cur.completed_at) throw bad('已记录完成，环节信息请通过“修改记录”修改');
   }
   if (['undo_arrive', 'undo_complete'].includes(action)) {
-    const later = all(
-      `SELECT l.name FROM progress p JOIN legs l ON l.id = p.leg_id
-       WHERE p.episode_id = ? AND p.team_id = ? AND (l.sort > (SELECT sort FROM legs WHERE id = ?)) AND p.completed_at IS NOT NULL AND l.type != 'SQ'`,
-      episodeId, teamId, legId,
-    );
-    if (later.length) throw bad(`后面的环节已有记录（${later.map((r) => r.name).join('、')}），请先撤销后面的`);
+    assertNoLaterCompletion(episodeId, teamId, legId, !!route && leg.type !== 'SQ' && leg.type !== 'PS');
   }
   const team = get<{ status: string }>('SELECT status FROM teams WHERE id=? AND event_id=?', teamId, c.get('event').id);
   if (!team) throw notFound('队伍不存在');
@@ -232,6 +245,7 @@ progressRoutes.post('/progress', async (c) => {
         if (leg.type === 'Union') {
           // Union: both teams must pick each other first; either side's completion records both
           if (!cur.target_team_id) throw bad('请先选择合作队伍');
+          assertTeamLeg(episodeId, cur.target_team_id, legId);
           const mate = get('SELECT * FROM progress WHERE episode_id = ? AND team_id = ? AND leg_id = ?', episodeId, cur.target_team_id, legId);
           if (!mate || mate.target_team_id !== teamId) throw bad('合作队伍尚未选择本队，双方互选后才能记录完成');
         }
@@ -254,7 +268,7 @@ progressRoutes.post('/progress', async (c) => {
       break;
     case 'target': {
       const tid = int(b.value, 0);
-      if (tid && !get('SELECT 1 FROM teams WHERE id = ?', tid)) throw notFound('目标队伍不存在');
+      if (tid) assertSameRoute(episodeId, route, tid);
       next.target_team_id = tid || null;
       break;
     }
@@ -312,14 +326,15 @@ function validateQueueChoice(leg: { detour_a: string; detour_b: string }, previo
     throw bad('请选择本环节的有效绕道选项，回转由系统记录');
   }
 }
-function parentLegOf(leg: { episode_id: number; sort: number; type: string }) {
+function parentLegOf(leg: { id: number; episode_id: number; sort: number; type: string }) {
   if (leg.type !== 'SQ') return null;
-  return get<{ id: number; type: string }>('SELECT id, type FROM legs WHERE episode_id = ? AND sort < ? ORDER BY sort DESC, id DESC LIMIT 1', leg.episode_id, leg.sort) ?? null;
+  return get<{ id: number; type: string }>(`SELECT id, type FROM legs WHERE episode_id = ? AND sort < ?
+    AND route_group IS (SELECT route_group FROM legs WHERE id = ?) ORDER BY sort DESC, id DESC LIMIT 1`, leg.episode_id, leg.sort, leg.id) ?? null;
 }
 /** When an edit changes the end time: if the next leg's start still equals the old value (or is empty), move it to the new one */
 function rechainAfterEdit(episodeId: number, teamId: number, sort: number, oldEnd: string | null, newEnd: string | null, userId: number, legType = '') {
   if (oldEnd === newEnd || legType === 'SQ') return;
-  const nextLeg = get("SELECT id FROM legs WHERE episode_id = ? AND sort > ? AND type != 'SQ' ORDER BY sort, id LIMIT 1", episodeId, sort);
+  const nextLeg = nextTeamLeg(episodeId, teamId, sort);
   if (!nextLeg) return;
   const np = get('SELECT * FROM progress WHERE episode_id = ? AND team_id = ? AND leg_id = ?', episodeId, teamId, nextLeg.id) ?? emptyProgress();
   if (np.completed_at) return;
@@ -330,12 +345,12 @@ function rechainAfterEdit(episodeId: number, teamId: number, sort: number, oldEn
 /** Edit a record: hosts any; follows may edit existing records of their own team in a running episode (cannot clear times or set the future) */
 progressRoutes.put('/progress/:episodeId/:teamId/:legId', async (c) => {
   const episodeId = intParam(c, 'episodeId'), teamId = intParam(c, 'teamId'), legId = intParam(c, 'legId');
+  const b = await body(c);
   episodeInEvent(c, episodeId);
   const user = c.get('user');
   const legRow = get<{ id: number; episode_id: number; sort: number; type: string; duel_wait_min: number | null; dt_group_duel: number; detour_a: string; detour_b: string }>(
     'SELECT * FROM legs WHERE id = ? AND episode_id = ?', legId, episodeId);
   if (!legRow) throw notFound('环节不存在');
-  const b = await body(c);
   const before = get('SELECT * FROM progress WHERE episode_id = ? AND team_id = ? AND leg_id = ?', episodeId, teamId, legId);
   const next = {
     arrived_at: isoOrNull(b.arrivedAt),
@@ -360,6 +375,11 @@ progressRoutes.put('/progress/:episodeId/:teamId/:legId', async (c) => {
     for (const t of [next.arrived_at, next.completed_at]) if (t && new Date(t).getTime() > limit) throw bad('记录时间不能晚于当前时间');
   }
   if (next.arrived_at && next.completed_at && next.completed_at < next.arrived_at) throw bad('完成时间不能早于开始时间');
+  const route = assertTeamLeg(episodeId, teamId, legId);
+  if (next.target_team_id) assertSameRoute(episodeId, route, next.target_team_id);
+  if (route && legRow.type !== 'SQ' && legRow.type !== 'PS' && before?.completed_at && !next.completed_at) {
+    assertNoLaterCompletion(episodeId, teamId, legId, true);
+  }
   const queueEnabled = usesDuelQueue(legRow);
   if (next.completed_at !== (before?.completed_at ?? null) && (queueEnabled || hasDuelPass(legId, teamId, before?.completed_at))) {
     throw bad('对决完成时间由胜方记录完成或末队自动通过产生，撤销请用「撤销完成」');
@@ -369,8 +389,8 @@ progressRoutes.put('/progress/:episodeId/:teamId/:legId', async (c) => {
     if (before?.completed_at && before.detour_choice !== next.detour_choice) throw bad('请先撤销完成，再修改分组');
   }
   if (legRow.type !== 'SQ' && ((next.arrived_at && !before?.arrived_at) || (next.completed_at && !before?.completed_at))) {
-    const missing = missingPrerequisites(episodeId, teamId, legId, true);
-    if (missing.length) throw bad(`请先通过对决环节：${missing.join('、')}`);
+    const missing = missingPrerequisites(episodeId, teamId, legId, !route);
+    if (missing.length) throw bad(`请先完成前面的环节：${missing.join('、')}`);
   }
   if (legRow.type === 'SQ' && !isHostRole(user.role)) {
     const parent = parentLegOf(legRow);
@@ -406,7 +426,7 @@ progressRoutes.post('/episodes/:id/penalties', async (c) => {
   if (epRow.status === 'pending' && !isAdminRole(user.role)) throw bad(`${epRow.code} 尚未开始，开始赛段后才能操作罚时`);
   { const r = editLockReason(user, epRow, teamRow); if (r) throw forbidden(r); }
   const legId = int(b.legId, 0) || null;
-  if (legId && !get('SELECT 1 FROM legs WHERE id = ? AND episode_id = ?', legId, episodeId)) throw notFound('环节不存在');
+  assertTeamLeg(episodeId, teamId, legId);
   if (!legId && !isHostRole(user.role)) throw forbidden('“其他”环节的罚时/补时只能由主办操作，请选择具体环节');
   const r = run(
     'INSERT INTO penalties(episode_id, team_id, minutes, reason, applied_by, applied_at, leg_id) VALUES (?,?,?,?,?,?,?)',
@@ -424,6 +444,7 @@ progressRoutes.post('/penalties/:id/revert', (c) => {
   const user = c.get('user');
   const orig = get('SELECT * FROM penalties WHERE id = ?', id);
   if (!orig) throw notFound('罚时记录不存在');
+  episodeInEvent(c, orig.episode_id);
   if (!isHostRole(user.role) && orig.applied_by !== user.id) throw forbidden('只有发出这条记录的本人或主办可以撤销');
   { const r = editLockReason(user, get<{ status: string; code: string }>('SELECT status, code FROM episodes WHERE id = ?', orig.episode_id), get<{ status: string }>('SELECT status FROM teams WHERE id = ?', orig.team_id)); if (r) throw forbidden(r); }
   if (orig.reverted) throw bad('这条记录已经撤销过了');
@@ -445,6 +466,15 @@ progressRoutes.post('/penalties/:id/revert', (c) => {
 // ---------- Pit-stop results ----------
 export function pitstopRows(episodeId: number) {
   const psLeg = get('SELECT id FROM legs WHERE episode_id = ? AND type = ? ORDER BY sort DESC LIMIT 1', episodeId, 'PS');
+  const grouped = !!get('SELECT 1 FROM episodes WHERE id=? AND grouped=1', episodeId);
+  const groups = new Map<number, RouteGroup>();
+  const eliminatedBeforeFinish = new Set<number>();
+  if (grouped) {
+    for (const g of all('SELECT team_id, route_group FROM episode_groups WHERE episode_id=?', episodeId)) groups.set(g.team_id, g.route_group);
+    for (const t of all("SELECT t.id FROM teams t JOIN legs l ON l.id=t.eliminated_leg_id WHERE l.episode_id=? AND l.type!='PS'", episodeId)) {
+      eliminatedBeforeFinish.add(t.id);
+    }
+  }
   const labels = teamLabelMap();
   const teams = all<any>('SELECT id, code, name, status, eliminated_leg_id FROM teams WHERE event_id = (SELECT event_id FROM episodes WHERE id = ?) ORDER BY sort, id', episodeId).map((t): any => ({ ...t, name: labels.get(t.id) ?? t.name }));
   const results = new Map(all('SELECT * FROM pitstop_results WHERE episode_id = ?', episodeId).map((r) => [r.team_id, r]));
@@ -458,16 +488,21 @@ export function pitstopRows(episodeId: number) {
     const finalMs = checkin ? new Date(checkin).getTime() + pen * 60000 : null;
     return {
       team_id: t.id, team_code: t.code, team_name: t.name, team_status: t.status,
+      ...(grouped ? { route_group: groups.get(t.id) ?? null, group_rank: null as number | null } : {}),
       checkin_at: checkin, checkin_source: r?.checkin_at ? 'manual' : psProgress.get(t.id) ? 'progress' : null,
       penalty_minutes: pen, final_time: finalMs ? new Date(finalMs).toISOString() : null,
       rank: null as number | null, eliminated: !!psLeg && t.eliminated_leg_id === psLeg.id, note: r?.note ?? '',
     };
   });
   // Ranks are live: teams with a final time that are not withdrawn sort by it; check-ins, penalties and credits change ranks immediately
+  const groupRanks = { A: 0, B: 0 };
   rows
-    .filter((r) => r.final_time && r.team_status !== 'withdrawn')
-    .sort((a, b) => a.final_time!.localeCompare(b.final_time!))
-    .forEach((r, i) => { r.rank = i + 1; });
+    .filter((r) => r.final_time && r.team_status !== 'withdrawn' && (!grouped || (r.route_group && !eliminatedBeforeFinish.has(r.team_id))))
+    .sort((a, b) => a.final_time!.localeCompare(b.final_time!) || (grouped ? a.team_id - b.team_id : 0))
+    .forEach((r, i) => {
+      r.rank = i + 1;
+      if (r.route_group) r.group_rank = ++groupRanks[r.route_group];
+    });
   return rows;
 }
 
@@ -475,12 +510,19 @@ progressRoutes.get('/episodes/:id/pitstop', (c) => { episodeInEvent(c, intParam(
 
 progressRoutes.put('/episodes/:id/pitstop/:teamId', hostOnly, async (c) => {
   const episodeId = intParam(c, 'id'), teamId = intParam(c, 'teamId');
-  episodeInEvent(c, episodeId);
   const user = c.get('user');
   const b = await body(c);
+  episodeInEvent(c, episodeId);
+  const route = assertTeamLeg(episodeId, teamId, null);
   { const r = editLockReason(user, get<{ status: string; code: string }>('SELECT status, code FROM episodes WHERE id = ?', episodeId), get<{ status: string }>('SELECT status FROM teams WHERE id = ?', teamId)); if (r) throw forbidden(r); }
   const before = get('SELECT * FROM pitstop_results WHERE episode_id = ? AND team_id = ?', episodeId, teamId);
   const checkin = b.checkinAt === undefined ? (before?.checkin_at ?? null) : isoOrNull(b.checkinAt);
+  if (route && checkin && checkin !== before?.checkin_at) {
+    const ps = get("SELECT id FROM legs WHERE episode_id=? AND type='PS'", episodeId);
+    if (!ps) throw bad('本赛段缺少中继站');
+    const missing = missingPrerequisites(episodeId, teamId, ps.id);
+    if (missing.length) throw bad(`请先完成前面的环节：${missing.join('、')}`);
+  }
   const note = b.note === undefined ? (before?.note ?? '') : str(b.note, 300);
   run(
     `INSERT INTO pitstop_results(episode_id, team_id, checkin_at, rank, eliminated, note) VALUES (?,?,?,NULL,0,?)

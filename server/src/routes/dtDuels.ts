@@ -5,6 +5,7 @@ import { all, get, run, tx } from '../db.js';
 import { audit, bad, body, forbidden, HttpError, intParam, notFound, notify } from '../util.js';
 import { legInEvent } from './episodes.js';
 import type { DuelRow } from '../duelQueue.js';
+import { assertTeamLeg } from '../teamRoute.js';
 
 export const dtDuelRoutes = new Hono<Env>();
 
@@ -33,6 +34,8 @@ function sameGroup(leg: ReturnType<typeof editableLeg>, teamAId: number, teamBId
      LEFT JOIN progress p ON p.team_id = t.id AND p.leg_id = ? AND p.episode_id = ?
      WHERE t.event_id = ? AND t.id IN (?, ?)`, leg.id, leg.episode_id, leg.event_id, teamAId, teamBId);
   if (teams.length !== 2) throw bad('请选择本场比赛的两支不同队伍');
+  assertTeamLeg(leg.episode_id, teamAId, leg.id);
+  assertTeamLeg(leg.episode_id, teamBId, leg.id);
   if (creating && teams.some(t => t.status !== 'alive')) throw bad('请选择仍在比赛的队伍');
   const label = teams[0]!.detour_choice;
   const a = leg.detour_a || 'A', b = leg.detour_b || 'B';

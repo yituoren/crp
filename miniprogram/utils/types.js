@@ -13,6 +13,8 @@ const startLabel = (t) => (t === 'SL' ? '出发' : '开始');
 const legTypeLabel = (t, lastEpisode) => (t === 'PS' && lastEpisode ? '终点' : LEG_TYPE_LABEL[t]);
 /** Route Info names are destinations: shown with an arrow */
 const legName = (l) => (l.type === 'RI' ? `→ ${l.name}` : l.name);
+/** Different routes can have identically named stations. */
+const routeLegName = (l) => l.route_group ? `${l.route_group} 组 · ${legName(l)}` : legName(l);
 /** The 锦囊 card is recognised by name */
 const isTipItem = (name) => name.includes('锦囊');
 /** Twist cards with built-in logic, recognised by name (same rules as server/src/twist.ts) */
@@ -31,4 +33,4 @@ const stockText = (s) => `已售 ${s.sold} · ${s.remaining === null ? '不限' 
 
 const hasDuelQueue = (leg) => leg.duel_wait_min != null && (leg.type === 'FO' || (leg.type === 'DT' && !!leg.dt_group_duel));
 const requiresDuelResult = (leg, p) => hasDuelQueue(leg) && !(leg.type === 'DT' && p && p.detour_choice === '回转');
-module.exports = { hasDuelQueue, requiresDuelResult, LEG_TYPE_LABEL, typeCode, endLabel, startLabel, legTypeLabel, legName, isTipItem, twistKind, isDirectedTwist, stockText };
+module.exports = { hasDuelQueue, requiresDuelResult, LEG_TYPE_LABEL, typeCode, endLabel, startLabel, legTypeLabel, legName, routeLegName, isTipItem, twistKind, isDirectedTwist, stockText };

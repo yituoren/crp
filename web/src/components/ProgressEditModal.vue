@@ -24,7 +24,7 @@ const form = reactive({
 });
 const withStart = hasStart(props.leg.type);
 const label = endLabel(props.leg.type);
-const teams = race.teams;
+const teams = computed(() => race.teamsForLeg(props.leg.id));
 const auth = useAuth();
 const rec = useRecord();
 const managed = computed(() => requiresDuelResult(props.leg, props.progress));

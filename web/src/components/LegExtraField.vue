@@ -17,7 +17,7 @@ const kind = computed(() => {
   return null;
 });
 const detourOptions = computed(() => [props.leg.detour_a || 'A', props.leg.detour_b || 'B']);
-const others = computed(() => race.teams.filter((x) => x.id !== props.teamId));
+const others = computed(() => race.teamsForLeg(props.leg.id).filter((x) => x.id !== props.teamId));
 const text = computed(() => {
   const p = props.progress;
   switch (kind.value) {

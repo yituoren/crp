@@ -47,7 +47,7 @@ const episodeHint = computed<{ text: string; epId: number } | null>(() => {
 
 const legRows = computed(() => {
   if (!ep.value || !myTeam.value) return [];
-  return ep.value.legs.map((leg) => {
+  return race.teamLegs(myTeam.value.id).map((leg) => {
     const p = race.progressOf(myTeam.value!.id, leg.id);
     const duel = race.duelState(myTeam.value!.id, leg);
     const arriving = requiresDuelResult(leg, p) && !p?.arrived_at;
@@ -72,8 +72,11 @@ const legRows = computed(() => {
   <!-- My assignment, no outer card. Follow = status line + borderless table + cards (current leg / bag / money / penalties); station = one section per leg, separated by rules -->
   <div class="my-work">
     <template v-if="my?.role === 'follow' && myTeam">
-      <p class="my-work-head"><span class="badge badge-follow">跟队</span> 你本赛段跟随 <strong>{{ myTeam.label }}</strong>，当前余额 <strong class="text-warning">{{ fmtMoney(myTeam.currency) }} {{ moneyUnit() }}</strong></p>
-      <CurrentLegCard :team-id="myTeam.id" />
+      <p class="my-work-head"><span class="badge badge-follow">跟队</span> 你本赛段跟随 <strong>{{ myTeam.label }}</strong><span v-if="race.routeGroups.has(myTeam.id)">（{{ race.routeGroups.get(myTeam.id) }} 组）</span>，当前余额 <strong class="text-warning">{{ fmtMoney(myTeam.currency) }} {{ moneyUnit() }}</strong></p>
+      <p v-if="ep?.grouped && ep.status === 'pending'" class="mb-2">
+        <router-link :to="{ name: 'episodes' }">{{ ep.group_selection?.next_team_id === myTeam.id ? '轮到本队选组，前往选择路线' : '查看选组顺序与路线' }}</router-link>
+      </p>
+      <CurrentLegCard v-if="legRows.length" :team-id="myTeam.id" />
       <div class="scroll-table my-work-table">
         <table v-mobile-table class="table record-table">
           <thead><tr><th class="col-first">环节</th><th class="col-status">状态</th><th class="col-time">开始</th><th class="col-time">结束</th><th class="col-extra c">记录信息</th><th class="col-action c">操作</th></tr></thead>

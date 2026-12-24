@@ -2,7 +2,8 @@ import { all, get, run, tx, now } from './db.js';
 import { audit, notify, bad, forbidden, currencyMode } from './util.js';
 import type { AuthUser } from './auth.js';
 import { teamLabelMap, inventoryCount } from './routes/teams.js';
-import { upsertProgress, taskStartMs } from './progressCore.js';
+import { branchLegOf, upsertProgress, taskStartMs } from './progressCore.js';
+import { nextTeamLeg, teamLegs } from './teamRoute.js';
 import { addLedgerEntry } from './routes/ledger.js';
 import { recomputeEliminations } from './elimination.js';
 
@@ -94,13 +95,15 @@ function checkedIn(episodeId: number): Set<number> {
   return s;
 }
 /** A team has received the check-in clue: some team finished the episode's second-to-last main leg */
-function checkinClueTaken(episodeId: number) {
-  const leg = get<{ id: number }>("SELECT id FROM legs WHERE episode_id = ? AND type != 'SQ' ORDER BY sort DESC, id DESC LIMIT 1 OFFSET 1", episodeId);
+function checkinClueTaken(episodeId: number, teamId: number) {
+  const leg = teamLegs(episodeId, teamId).filter(l => l.type !== 'SQ').at(-2);
   return !!leg && !!get('SELECT 1 FROM progress WHERE episode_id = ? AND leg_id = ? AND completed_at IS NOT NULL', episodeId, leg.id);
 }
 /** The detour right before a task point (only Route Info / side quests in between), or null */
 function detourBefore(point: Leg): Leg | null {
-  const prev = get<Leg>("SELECT id, episode_id, type, name, sort FROM legs WHERE episode_id = ? AND sort < ? AND type NOT IN ('RI', 'SQ') ORDER BY sort DESC, id DESC LIMIT 1", point.episode_id, point.sort);
+  const prev = get<Leg>(`SELECT id, episode_id, type, name, sort FROM legs WHERE episode_id = ? AND sort < ?
+    AND route_group IS (SELECT route_group FROM legs WHERE id=?) AND type NOT IN ('RI', 'SQ')
+    ORDER BY sort DESC, id DESC LIMIT 1`, point.episode_id, point.sort, point.id);
   return prev?.type === 'DT' ? prev : null;
 }
 
@@ -133,7 +136,7 @@ export function checkUse(episodeId: number | null, teamId: number, itemName: str
   if (!episodeId) { if (isTwistCard(itemName)) throw bad('请先选择赛段'); return; }
   const last = get<{ id: number; code: string }>('SELECT id, code FROM episodes WHERE event_id = (SELECT event_id FROM episodes WHERE id = ?) ORDER BY sort DESC, id DESC LIMIT 1', episodeId);
   if (last?.id === episodeId && isTwistCard(itemName)) throw bad(`最后一个赛段（${last.code}）中 twist 卡不生效，不能使用「${itemName}」`);
-  if (kind === 'missile' && checkinClueTaken(episodeId)) throw bad('已有队伍领到签到线索（完成倒数第二个环节），一号飞弹不能再使用');
+  if (kind === 'missile' && checkinClueTaken(episodeId, teamId)) throw bad('已有队伍领到签到线索（完成倒数第二个环节），一号飞弹不能再使用');
   if (oncePerEpisode(itemName) && get('SELECT 1 FROM item_log WHERE episode_id = ? AND team_id = ? AND item_name = ? AND kind = ? AND reverted = 0 AND reverts_id IS NULL', episodeId, teamId, itemName, 'use')) {
     throw bad(`「${itemName}」每个赛段每队只能使用一次`);
   }
@@ -225,11 +228,26 @@ function settleAt(episodeId: number, teamId: number, legId: number, t: string) {
   }
 }
 
+/** A missile can only land or expire because of another team racing the same route. */
+function routePeers(episodeId: number, teamId: number): Set<number> | null {
+  if (!get('SELECT 1 FROM episodes WHERE id=? AND grouped=1', episodeId)) return null;
+  const rows = all<{ team_id: number }>(`SELECT team_id FROM episode_groups WHERE episode_id=? AND route_group=(
+    SELECT route_group FROM episode_groups WHERE episode_id=? AND team_id=?)`, episodeId, episodeId, teamId);
+  return new Set(rows.map(r => r.team_id));
+}
+
 /** Arrival hook: a team's start on a task point was just chained (it arrived there). A first arrival takes the waiting missiles */
 export function onArrival(episodeId: number, teamId: number, legId: number, t: string) {
-  const frontier = !get('SELECT 1 FROM progress WHERE episode_id = ? AND leg_id = ? AND team_id != ? AND arrived_at IS NOT NULL', episodeId, legId, teamId)
-    && !get("SELECT 1 FROM twist_effects WHERE episode_id = ? AND kind = 'uturn' AND point_leg_id = ? AND status = 'hit'", episodeId, legId);
-  if (frontier) run("UPDATE twist_effects SET status = 'queued', target_team_id = ?, leg_id = ? WHERE episode_id = ? AND kind = 'missile' AND status = 'pending' AND target_team_id IS NULL", teamId, legId, episodeId);
+  const missiles = all<{ id: number; source_team_id: number }>("SELECT id, source_team_id FROM twist_effects WHERE episode_id=? AND kind='missile' AND status='pending' AND target_team_id IS NULL", episodeId);
+  if (missiles.length) {
+    const peers = routePeers(episodeId, teamId);
+    const earlier = all('SELECT team_id FROM progress WHERE episode_id=? AND leg_id=? AND team_id!=? AND arrived_at IS NOT NULL', episodeId, legId, teamId);
+    const frontier = !earlier.some(r => !peers || peers.has(r.team_id))
+      && !get("SELECT 1 FROM twist_effects WHERE episode_id = ? AND kind = 'uturn' AND point_leg_id = ? AND status = 'hit'", episodeId, legId);
+    if (frontier) for (const missile of missiles) {
+      if (!peers || peers.has(missile.source_team_id)) run("UPDATE twist_effects SET status='queued', target_team_id=?, leg_id=? WHERE id=?", teamId, legId, missile.id);
+    }
+  }
   settleAt(episodeId, teamId, legId, t);
   notify('progress', episodeId);
 }
@@ -316,7 +334,7 @@ function netMs(episodeId: number, teamId: number, leg: Leg): number | null {
   if (!p?.arrived_at || !p.completed_at) return null;
   let ms = new Date(p.completed_at).getTime() - taskStartMs(p)!;
   ms += (get<{ m: number | null }>('SELECT SUM(minutes) AS m FROM penalties WHERE episode_id = ? AND team_id = ? AND leg_id = ?', episodeId, teamId, leg.id)?.m ?? 0) * 60000;
-  const br = get<{ id: number; type: string }>('SELECT id, type FROM legs WHERE episode_id = ? AND sort > ? ORDER BY sort, id LIMIT 1', episodeId, leg.sort);
+  const br = branchLegOf(leg);
   if (br?.type === 'SQ') { const b = progressOf(episodeId, teamId, br.id); if (b?.arrived_at && b.completed_at) ms -= new Date(b.completed_at).getTime() - new Date(b.arrived_at).getTime(); }
   return ms;
 }
@@ -360,7 +378,7 @@ export function onLegCompleted(episodeId: number, teamId: number, legId: number)
 export function twistAfterComplete(episodeId: number, teamId: number, leg: { id: number; sort: number; type: string }, endAt: string) {
   onLegCompleted(episodeId, teamId, leg.id);
   if (leg.type === 'SQ') return;
-  const nextLeg = get<{ id: number; type: string }>("SELECT id, type FROM legs WHERE episode_id = ? AND sort > ? AND type != 'SQ' ORDER BY sort, id LIMIT 1", episodeId, leg.sort);
+  const nextLeg = nextTeamLeg(episodeId, teamId, leg.sort);
   if (!nextLeg || nextLeg.type === 'RI') return;
   const np = get('SELECT arrived_at, completed_at FROM progress WHERE episode_id = ? AND team_id = ? AND leg_id = ?', episodeId, teamId, nextLeg.id);
   if (np?.arrived_at && !np.completed_at) onArrival(episodeId, teamId, nextLeg.id, endAt);
@@ -392,7 +410,10 @@ export function settleTwists() {
     let why: string | null = null;
     if (ef.ep_status === 'finished') why = '赛段已结束';
     else if (ef.team_status && ef.team_status !== 'alive') why = `${label(ef.target_team_id)} 已不在比赛中`;
-    else if (ef.kind === 'missile' && ef.status === 'pending' && !ef.target_team_id && checkedIn(ef.episode_id).size) why = '已有队伍签到';
+    else if (ef.kind === 'missile' && ef.status === 'pending' && !ef.target_team_id) {
+      const peers = routePeers(ef.episode_id, ef.source_team_id);
+      if ([...checkedIn(ef.episode_id)].some(id => !peers || peers.has(id))) why = '已有队伍签到';
+    }
     else if (ef.reflected_from_id && ef.status === 'pending' && ef.target_team_id && checkedIn(ef.episode_id).has(ef.target_team_id)) why = `${label(ef.target_team_id)} 已经签到`;
     if (why) { voidEffect(ef, why); touched.add(ef.episode_id); }
   }

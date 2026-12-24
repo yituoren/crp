@@ -3,11 +3,12 @@ import { all, get, run, tx, now, fromCents } from '../db.js';
 import { canAdjustCurrency, getAssignment, type Env, isAdminRole, isHostRole } from '../auth.js';
 import { audit, body, str, int, notify, bad, forbidden, notFound, money, currencyMode, editLockReason } from '../util.js';
 import { teamLabelMap, inventoryCount } from './teams.js';
-import { shopStock } from './episodes.js';
+import { episodeInEvent, shopStock } from './episodes.js';
 import { checkUse, afterUse, beforeRevertUse, kindOf, isDirected, isSteal } from '../twist.js';
 import { SYSTEM_USER } from '../episodeStart.js';
 import { recomputeEliminations } from '../elimination.js';
 import { currentLegOf } from '../progressCore.js';
+import { assertSameRoute, assertTeamLeg } from '../teamRoute.js';
 
 export const ledgerRoutes = new Hono<Env>();
 
@@ -142,14 +143,15 @@ ledgerRoutes.post('/ledger', async (c) => {
   if (!canAdjustCurrency(user, episodeId ?? 0, teamId, int(b.legId, 0) || null)) throw forbidden('主办可操作所有队伍；跟队只能操作所跟队伍；站点只能记在自己驻守的环节上');
   const team = get('SELECT * FROM teams WHERE id = ?', teamId);
   if (!team || team.event_id !== c.get('event').id) throw notFound('队伍不存在');
-  const epRow = episodeId ? get<{ status: string; code: string }>('SELECT status, code FROM episodes WHERE id = ?', episodeId) : null;
+  const epRow = episodeId ? episodeInEvent(c, episodeId) : null;
   if (epRow?.status === 'pending' && !isAdminRole(user.role)) throw bad(`${epRow.code} 尚未开始，开始赛段后才能操作经费`);
   { const r = editLockReason(user, epRow, team as { status: string }); if (r) throw forbidden(r); }
   const legId = int(b.legId, 0) || null; // no leg = "other", hosts only (same as penalties)
   if (!legId && !isHostRole(user.role)) throw forbidden('“其他”环节只能由主办选择，请选择具体环节');
-  const legRow = legId ? get('SELECT id, shop_open FROM legs WHERE id = ? AND episode_id = ?', legId, episodeId ?? 0) : null;
-  if (legId && !legRow) throw notFound('环节不存在');
+  if (episodeId) assertTeamLeg(episodeId, teamId, legId);
+  else if (legId) throw notFound('环节不存在');
   if (kind === 'shop') {
+    const legRow = legId ? get('SELECT shop_open FROM legs WHERE id = ?', legId) : null;
     if (!legRow) throw bad('商店购买必须选择所在环节');
     if (!legRow.shop_open) throw bad('该环节没有开放商店');
   }
@@ -186,6 +188,7 @@ ledgerRoutes.post('/ledger/:id/revert', (c) => {
   const user = c.get('user');
   const orig = get('SELECT * FROM currency_ledger WHERE id = ?', id);
   if (!orig) throw notFound('流水不存在');
+  if (!get('SELECT 1 FROM teams WHERE id=? AND event_id=?', orig.team_id, c.get('event').id)) throw notFound('流水不存在');
   if (!isHostRole(user.role) && orig.operator_id !== user.id) throw forbidden('只有发出这条记录的本人或主办可以撤销');
   if (orig.kind === 'shop' && orig.item_name && inventoryCount(orig.team_id, orig.item_name) < 1) throw bad(`「${orig.item_name}」已经被使用，请先撤销使用记录`);
   { const r = editLockReason(user, orig.episode_id ? get<{ status: string; code: string }>('SELECT status, code FROM episodes WHERE id = ?', orig.episode_id) : null, get<{ status: string }>('SELECT status FROM teams WHERE id = ?', orig.team_id)); if (r) throw forbidden(r); }
@@ -258,7 +261,7 @@ ledgerRoutes.post('/items/use', async (c) => {
   if (!team || team.event_id !== c.get('event').id) throw notFound('队伍不存在');
   let legId = int(b.legId, 0) || null;
   if (!canAdjustCurrency(user, episodeId ?? 0, teamId, legId)) throw forbidden('主办可操作所有队伍；跟队只能操作所跟队伍');
-  const epRow = episodeId ? get<{ status: string; code: string }>('SELECT status, code FROM episodes WHERE id = ?', episodeId) : null;
+  const epRow = episodeId ? episodeInEvent(c, episodeId) : null;
   if (epRow?.status === 'pending' && !isAdminRole(user.role)) throw bad(`${epRow.code} 尚未开始`);
   { const r = editLockReason(user, epRow, team as { status: string }); if (r) throw forbidden(r); }
   if (inventoryCount(teamId, itemName) < 1) throw bad(`背包里没有「${itemName}」`);
@@ -276,6 +279,10 @@ ledgerRoutes.post('/items/use', async (c) => {
     `SELECT p.leg_id FROM progress p JOIN legs l ON l.id = p.leg_id WHERE p.episode_id = ? AND p.team_id = ? AND p.arrived_at IS NOT NULL AND p.completed_at IS NULL ORDER BY l.sort DESC, l.id DESC LIMIT 1`, episodeId, teamId,
   )?.leg_id ?? null : null;
   if (!legId) legId = currentLeg;
+  if (episodeId) {
+    const route = assertTeamLeg(episodeId, teamId, legId);
+    if (targetId) assertSameRoute(episodeId, route, targetId);
+  } else if (legId) throw notFound('环节不存在');
   checkUse(episodeId, teamId, itemName, needsTarget ? targetId : null, currentLeg);
   // 锦囊: usable at any time, the crew types the id it is used on (no tips set up on legs, nothing checked or revealed)
   const tipCode = isTipItem(itemName) ? str(b.tipCode, 50) : '';

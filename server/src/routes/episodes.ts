@@ -3,11 +3,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { all, get, run, tx, now, UPLOAD_DIR, fromCents } from '../db.js';
 import { fromMiniProgram, checkAttachmentName, miniAttachmentMime, submitImage, expirePendingImages } from '../wxsec.js';
-import { hostOnly, canManageStationLeg, isAdminRole, isHostRole, parseLegIds, type Env, type EventRow } from '../auth.js';
+import { hostOnly, canRecordProgress, canManageStationLeg, isAdminRole, isHostRole, parseLegIds, type Env, type EventRow } from '../auth.js';
 import { audit, body, str, int, intParam, notify, bad, notFound, forbidden, money, isoOrNull } from '../util.js';
 import { startEpisodeNow, departurePlan, previousEpisode, startBlockedReason, type EpisodeRow } from '../episodeStart.js';
 import { teamLabelMap } from './teams.js';
 import { recomputeEliminations, lockFromAfterLastRecord } from '../elimination.js';
+import { type GroupEpisode, arrangeRoutes, groupAccess, groupSelection, groupSettings, isRouteGroup, requireGroupAccess, saveGroupChoice, validateRouteStructure } from '../groupedEpisodes.js';
 import { hasDuelQueueMembers } from '../duelQueue.js';
 
 export const LEG_TYPES = ['SL', 'RI', 'TI', 'DT', 'RB', 'FF', 'Union', 'Shuffle', 'UT', 'YD', 'SB', 'FO', 'Trap', 'SQ', 'PS'] as const;
@@ -33,11 +34,11 @@ export const TYPE_DEFAULTS: Record<string, { staff: 0 | 1; mode: RecordMode }> =
 
 /** A side quest must directly follow an ordinary main leg (not the Starting Line, a pit stop or another side quest) */
 export function validateBranchPlacement(episodeId: number) {
-  const legs = all<{ id: number; type: string; name: string }>('SELECT id, type, name FROM legs WHERE episode_id = ? ORDER BY sort, id', episodeId);
+  const legs = all('SELECT id, type, name, route_group FROM legs WHERE episode_id = ? ORDER BY sort, id', episodeId);
   legs.forEach((l, i) => {
     if (l.type !== 'SQ') return;
     const prev = legs[i - 1];
-    if (!prev || ['SL', 'PS', 'SQ'].includes(prev.type)) throw bad(`支线「${l.name}」必须紧跟在一个主线环节之后`);
+    if (!prev || prev.route_group !== l.route_group || ['SL', 'PS', 'SQ'].includes(prev.type)) throw bad(`支线「${l.name}」必须紧跟在一个主线环节之后`);
   });
 }
 export const episodeRoutes = new Hono<Env>();
@@ -77,19 +78,28 @@ export function loadEpisodes(eventId: number) {
     if (!tipsByLeg.has(t.leg_id)) tipsByLeg.set(t.leg_id, []);
     tipsByLeg.get(t.leg_id)!.push({ id: t.id, code: t.code, tip: t.tip });
   }
+  const enabled = groupAccess(get('SELECT invite_code FROM events WHERE id=?', eventId)?.invite_code);
   const legsByEp = new Map<number, any[]>();
   for (const l of legs) {
     if (!legsByEp.has(l.episode_id)) legsByEp.set(l.episode_id, []);
-    const norm = {};
-    legsByEp.get(l.episode_id)!.push({ ...l, ...norm, attachments: attByLeg.get(l.id) ?? [], cutoffs: cutoffsByLeg.get(l.id) ?? [], shop: shopByLeg.get(l.id) ?? [], tips: tipsByLeg.get(l.id) ?? [] });
+    if (!enabled) delete l.route_group;
+    legsByEp.get(l.episode_id)!.push({ ...l, attachments: attByLeg.get(l.id) ?? [], cutoffs: cutoffsByLeg.get(l.id) ?? [], shop: shopByLeg.get(l.id) ?? [], tips: tipsByLeg.get(l.id) ?? [] });
   }
-  return episodes.map((e) => ({ ...e, budget: fromCents(e.budget), legs: legsByEp.get(e.id) ?? [] }));
+  return episodes.filter(e => !e.grouped || enabled).map(e => {
+    if (!enabled) {
+      delete e.grouped;
+      delete e.group_rank_episode_id;
+      delete e.odd_eliminate_rank;
+    } else if (e.grouped) e.group_selection = groupSelection(e as GroupEpisode);
+    return { ...e, budget: fromCents(e.budget), legs: legsByEp.get(e.id) ?? [] };
+  });
 }
 
 /** The episode must belong to the current event */
 export function episodeInEvent(c: Context, id: number) {
-  const ep = get('SELECT * FROM episodes WHERE id = ?', id);
+  const ep = get<EpisodeRow & Record<string, any>>('SELECT * FROM episodes WHERE id = ?', id);
   if (!ep || ep.event_id !== (c.get('event') as EventRow).id) throw notFound('赛段不存在');
+  if (ep.grouped) requireGroupAccess(ep.event_id);
   return ep;
 }
 /** Once an episode has started (running or finished) only admins may add, delete or reorder legs or change type and elimination settings */
@@ -103,6 +113,7 @@ function assertStructureEditable(c: Context, episodeId: number) {
 export function legInEvent(c: Context, id: number) {
   const leg = get('SELECT l.*, e.event_id FROM legs l JOIN episodes e ON e.id = l.episode_id WHERE l.id = ?', id);
   if (!leg || leg.event_id !== (c.get('event') as EventRow).id) throw notFound('环节不存在');
+  if (leg.route_group) requireGroupAccess(leg.event_id);
   return leg;
 }
 
@@ -129,12 +140,21 @@ episodeRoutes.post('/episodes', hostOnly, async (c) => {
   const count = get<{ n: number }>('SELECT COUNT(*) AS n FROM episodes WHERE event_id = ?', eventId)!.n;
   const code = str(b.code, 20) || `EP${count + 1}`;
   if (get('SELECT 1 FROM episodes WHERE code = ? AND event_id = ?', code, eventId)) throw bad(`赛段编号 ${code} 已存在`);
+  const sort = (get('SELECT MAX(sort) AS last FROM episodes WHERE event_id=?', eventId)?.last ?? 0) + 1;
   const epId = tx(() => {
     const r = run(
       'INSERT INTO episodes(code, name, budget, sort, status, notes, event_id) VALUES (?,?,?,?,?,?,?)',
-      code, str(b.name, 50) || code, b.budget === undefined ? 0 : money(b.budget, '经费'), count + 1, 'pending', str(b.notes), eventId,
+      code, str(b.name, 50) || code, b.budget === undefined ? 0 : money(b.budget, '经费'), sort, 'pending', str(b.notes), eventId,
     );
     const id = Number(r.lastInsertRowid);
+    const mode = groupSettings(get('SELECT * FROM episodes WHERE id=?', id)!, b, sort);
+    if (mode.grouped) {
+      const a = b.eliminateACount ?? 0, bCount = b.eliminateBCount ?? 0;
+      if (![a, bCount].every(n => Number.isSafeInteger(n) && n >= 0)) throw bad('分组淘汰队数必须是非负整数');
+      if (b.eliminateDtLegId != null || Number(b.eliminateCount ?? 0) !== 0) throw bad('分组赛段只能设置两组各自的淘汰名额');
+      run('UPDATE episodes SET grouped=1, group_rank_episode_id=?, odd_eliminate_rank=?, eliminate_a_count=?, eliminate_b_count=? WHERE id=?',
+        mode.group_rank_episode_id, mode.odd_eliminate_rank, a, bCount, id);
+    }
     // Fixed structure: the first episode opens with a Starting Line, every episode ends with a Pit Stop
     if (count === 0) run('INSERT INTO legs(episode_id, sort, type, name, needs_staff, record_mode) VALUES (?,?,?,?,1,?)', id, 1, 'SL', '起跑线', 'full');
     run('INSERT INTO legs(episode_id, sort, type, name, needs_staff, record_mode, can_eliminate, eliminate_count) VALUES (?,?,?,?,1,?,0,0)', id, 99, 'PS', '中继站', 'full');
@@ -148,8 +168,8 @@ episodeRoutes.post('/episodes', hostOnly, async (c) => {
 
 episodeRoutes.put('/episodes/:id', hostOnly, async (c) => {
   const id = intParam(c, 'id');
-  const before = episodeInEvent(c, id);
   const b = await body(c);
+  const before = episodeInEvent(c, id);
   const next = {
     name: b.name === undefined ? before.name : str(b.name, 50) || before.name,
     budget: b.budget === undefined ? before.budget : money(b.budget, '经费'),
@@ -164,6 +184,12 @@ episodeRoutes.put('/episodes/:id', hostOnly, async (c) => {
     // episode elimination: the last N by check-in + net penalty, decided once everyone has checked in
     eliminate_count: b.eliminateCount === undefined ? before.eliminate_count : Math.max(0, int(b.eliminateCount, 0)),
   };
+  const mode = groupSettings(before, b, next.sort);
+  const modeChanged = Object.entries(mode).some(([key, value]) => before[key] !== value);
+  if ((mode.grouped || before.grouped) && next.status !== before.status) throw bad('请通过开始、结束或重置赛段操作修改状态');
+  if (next.sort !== before.sort && get('SELECT 1 FROM episodes WHERE group_rank_episode_id=? AND (sort<? OR (sort=? AND id<?))', id, next.sort, next.sort, id)) {
+    throw bad('排名来源必须排在使用该排名的赛段之前');
+  }
   const group = {
     eliminate_dt_leg_id: b.eliminateDtLegId === undefined ? before.eliminate_dt_leg_id : b.eliminateDtLegId,
     eliminate_a_count: b.eliminateACount === undefined ? before.eliminate_a_count : b.eliminateACount,
@@ -172,7 +198,9 @@ episodeRoutes.put('/episodes/:id', hostOnly, async (c) => {
   for (const count of [group.eliminate_a_count, group.eliminate_b_count]) {
     if (!Number.isSafeInteger(count) || count < 0) throw bad('分组淘汰队数必须是非负整数');
   }
-  if (group.eliminate_dt_leg_id !== null) {
+  if (mode.grouped) {
+    if (group.eliminate_dt_leg_id !== null || next.eliminate_count) throw bad('分组赛段只能设置两组各自的淘汰名额');
+  } else if (group.eliminate_dt_leg_id !== null) {
     if (!Number.isSafeInteger(group.eliminate_dt_leg_id)) throw bad('请选择本赛段的 DT');
     const dt = get("SELECT * FROM legs WHERE id = ? AND episode_id = ? AND type = 'DT'", group.eliminate_dt_leg_id, id);
     if (!dt) throw bad('请选择本赛段的 DT');
@@ -181,30 +209,59 @@ episodeRoutes.put('/episodes/:id', hostOnly, async (c) => {
     if (group.eliminate_a_count + group.eliminate_b_count === 0) throw bad('分组淘汰至少需要淘汰一队');
   } else { group.eliminate_a_count = 0; group.eliminate_b_count = 0; }
   const groupChanged = Object.entries(group).some(([key, value]) => before[key] !== value);
-  if (next.eliminate_count !== before.eliminate_count || groupChanged) assertStructureEditable(c, id);
+  if (modeChanged || next.eliminate_count !== before.eliminate_count || groupChanged) assertStructureEditable(c, id);
   if (next.continuous_wait_min !== null && !previousEpisode(before as EpisodeRow)) throw bad('第一个赛段不能设为连续赛段');
   if (b.startAt && !next.start_at) throw bad('自动开始时间格式不正确');
-  // the status goes in after the eliminations are recomputed, so finishing here locks the current result and reopening recomputes it
-  run('UPDATE episodes SET name=?, budget=?, notes=?, sort=?, start_at=?, inherit_rank=?, start_gap_min=?, continuous_wait_min=?, eliminate_count=?, eliminate_dt_leg_id=?, eliminate_a_count=?, eliminate_b_count=? WHERE id=?',
-    next.name, next.budget, next.notes, next.sort, next.start_at, next.inherit_rank, next.start_gap_min, next.continuous_wait_min, next.eliminate_count, group.eliminate_dt_leg_id, group.eliminate_a_count, group.eliminate_b_count, id);
-  if (next.status === 'finished') recomputeEliminations(before.event_id);
-  run('UPDATE episodes SET status = ? WHERE id = ?', next.status, id);
-  const elimChanged = recomputeEliminations(before.event_id);
-  audit(c.get('user'), 'update', 'episode', id, before, { ...next, ...group });
+  const elimChanged = tx(() => {
+    if (mode.grouped !== before.grouped) {
+      run("UPDATE legs SET route_group=? WHERE episode_id=? AND type!='PS'", mode.grouped ? 'A' : null, id);
+      validateBranchPlacement(id);
+    }
+    run(`UPDATE episodes SET name=?, budget=?, notes=?, sort=?, start_at=?, inherit_rank=?, start_gap_min=?, continuous_wait_min=?,
+        eliminate_count=?, eliminate_dt_leg_id=?, eliminate_a_count=?, eliminate_b_count=?, grouped=?, group_rank_episode_id=?, odd_eliminate_rank=? WHERE id=?`,
+      next.name, next.budget, next.notes, next.sort, next.start_at, next.inherit_rank, next.start_gap_min, next.continuous_wait_min,
+      next.eliminate_count, group.eliminate_dt_leg_id, group.eliminate_a_count, group.eliminate_b_count, mode.grouped, mode.group_rank_episode_id, mode.odd_eliminate_rank, id);
+    // Finishing locks the current result. Reopening recomputes it.
+    if (next.status === 'finished') recomputeEliminations(before.event_id);
+    run('UPDATE episodes SET status = ? WHERE id = ?', next.status, id);
+    return recomputeEliminations(before.event_id);
+  });
+  audit(c.get('user'), 'update', 'episode', id, before, { ...next, ...group, ...mode });
   notify('episodes');
-  if (elimChanged || groupChanged || next.eliminate_count !== before.eliminate_count || next.status !== before.status) notify('teams');
+  if (elimChanged || modeChanged || groupChanged || next.eliminate_count !== before.eliminate_count || next.status !== before.status) notify('teams');
   return c.json({ ok: true });
 });
 
 episodeRoutes.delete('/episodes/:id', hostOnly, (c) => {
   const id = intParam(c, 'id');
   const before = episodeInEvent(c, id);
+  if (get('SELECT 1 FROM episodes WHERE group_rank_episode_id=?', id)) throw bad('该赛段仍作为选组排名来源，请先修改引用它的赛段');
   removeAttachmentFiles(all('SELECT path FROM attachments WHERE leg_id IN (SELECT id FROM legs WHERE episode_id = ?)', id));
   run('DELETE FROM episodes WHERE id = ?', id);
   audit(c.get('user'), 'delete', 'episode', id, before);
   notify('episodes');
   return c.json({ ok: true });
 });
+
+async function chooseGroup(c: Context<Env>) {
+  const id = intParam(c, 'id');
+  const { teamId, group } = await body(c);
+  const undo = c.req.method === 'DELETE';
+  const user = c.get('user');
+  const selection = tx(() => {
+    const ep = episodeInEvent(c, id);
+    requireGroupAccess(ep.event_id);
+    if (!Number.isSafeInteger(teamId) || teamId <= 0) throw bad('请选择队伍');
+    if (undo ? !isHostRole(user.role) : !canRecordProgress(user, id, teamId, 0)) throw forbidden('仅主办或本队跟队可操作');
+    saveGroupChoice(id, teamId, group, undo);
+    audit(user, undo ? 'group:undo' : 'group:pick', 'episode', id, undefined, { teamId, group });
+    return groupSelection(ep);
+  });
+  notify('episodes', id);
+  return c.json({ group_selection: selection });
+}
+episodeRoutes.post('/episodes/:id/groups', chooseGroup);
+episodeRoutes.delete('/episodes/:id/groups', hostOnly, chooseGroup);
 
 /** Start an episode: mark running, record the start time, issue the episode budget to every alive team (once) */
 episodeRoutes.post('/episodes/:id/start', hostOnly, (c) => {
@@ -235,7 +292,7 @@ episodeRoutes.post('/episodes/:id/reset', hostOnly, (c) => {
   const ids = all<{ id: number; code: string }>('SELECT id, code FROM episodes WHERE event_id = ? AND (sort > ? OR (sort = ? AND id >= ?)) ORDER BY sort, id', eventId, ep.sort, ep.sort, id);
   tx(() => {
     for (const e of ids) {
-      for (const table of ['progress', 'penalties', 'pitstop_results', 'cutoff_uses', 'currency_ledger', 'item_log', 'twist_effects', 'dt_duels', 'duel_waits']) run(`DELETE FROM ${table} WHERE episode_id = ?`, e.id);
+      for (const table of ['episode_groups', 'progress', 'penalties', 'pitstop_results', 'cutoff_uses', 'currency_ledger', 'item_log', 'twist_effects', 'dt_duels', 'duel_waits']) run(`DELETE FROM ${table} WHERE episode_id = ?`, e.id);
       run("UPDATE episodes SET status = 'pending', started_at = NULL, finished_at = NULL, depart_base = NULL WHERE id = ?", e.id);
     }
     // Recompute balances from the remaining ledger (budget issues, purchases and cutoffs are all ledger rows)
@@ -325,8 +382,10 @@ function legFieldsRaw(b: any, before?: any) {
 
 episodeRoutes.post('/episodes/:id/legs', hostOnly, async (c) => {
   const episodeId = intParam(c, 'id');
-  episodeInEvent(c, episodeId);
   const b = await body(c);
+  const ep = episodeInEvent(c, episodeId);
+  if (ep.grouped && !isRouteGroup(b.route_group)) throw bad('请选择环节所属的路线');
+  if (!ep.grouped && b.route_group != null) throw bad('当前赛段不支持该选项');
   if (b.type === 'SL' || b.type === 'PS') throw bad('Starting Line 与中继站由系统固定生成，不能手动添加');
   assertStructureEditable(c, episodeId);
   const f = legFields(b);
@@ -342,6 +401,10 @@ episodeRoutes.post('/episodes/:id/legs', hostOnly, async (c) => {
        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       episodeId, sort, f.type, f.name, f.description, f.address, f.map_url, f.clue_text, f.judge_criteria, f.open_time, f.close_time, f.detour_a, f.detour_b, f.dt_group_duel, f.duel_wait_min, f.needs_staff, f.record_mode, f.cutoff_start, f.cutoff_interval, f.shop_open, f.can_eliminate, f.eliminate_count,
     );
+    if (ep.grouped) {
+      run('UPDATE legs SET route_group=? WHERE id=?', b.route_group, Number(inserted.lastInsertRowid));
+      arrangeRoutes(episodeId);
+    }
     validateBranchPlacement(episodeId);
     return inserted;
   });
@@ -354,6 +417,11 @@ episodeRoutes.put('/legs/:id', hostOnly, async (c) => {
   const id = intParam(c, 'id');
   const b = await body(c);
   const before = legInEvent(c, id);
+  const routeChanged = b.route_group !== undefined && b.route_group !== before.route_group;
+  if (routeChanged) {
+    if (!before.route_group || !isRouteGroup(b.route_group)) throw bad('当前环节不能更改所属路线');
+    if (episodeInEvent(c, before.episode_id).status !== 'pending') throw bad('赛段已开始，不能移动环节到另一组');
+  }
   const fixed = before.type === 'SL' || before.type === 'PS';
   if (b.type !== undefined && b.type !== before.type && (fixed || b.type === 'SL' || b.type === 'PS')) throw bad('Starting Line 与中继站的类型固定，不能改成或改自其他类型');
   const f = legFields(b, before);
@@ -382,6 +450,10 @@ episodeRoutes.put('/legs/:id', hostOnly, async (c) => {
       `UPDATE legs SET type=?, name=?, description=?, address=?, map_url=?, clue_text=?, judge_criteria=?, open_time=?, close_time=?, detour_a=?, detour_b=?, dt_group_duel=?, duel_wait_min=?, needs_staff=?, record_mode=?, cutoff_start=?, cutoff_interval=?, shop_open=?, can_eliminate=?, eliminate_count=? WHERE id=?`,
       f.type, f.name, f.description, f.address, f.map_url, f.clue_text, f.judge_criteria, f.open_time, f.close_time, f.detour_a, f.detour_b, f.dt_group_duel, f.duel_wait_min, f.needs_staff, f.record_mode, f.cutoff_start, f.cutoff_interval, f.shop_open, f.can_eliminate, f.eliminate_count, id,
     );
+    if (routeChanged) {
+      run('UPDATE legs SET route_group=? WHERE id=?', b.route_group, id);
+      arrangeRoutes(before.episode_id);
+    }
     validateBranchPlacement(before.episode_id);
   });
   audit(c.get('user'), 'update', 'leg', id, before, f);
@@ -491,8 +563,12 @@ episodeRoutes.delete('/legs/:id', hostOnly, (c) => {
   assertStructureEditable(c, before.episode_id);
   if (before.type === 'SL' || before.type === 'PS') throw bad('Starting Line 与中继站不能删除');
   if (get('SELECT 1 FROM episodes WHERE eliminate_dt_leg_id = ?', id)) throw bad('该 DT 正用于分组淘汰，请先关闭或更换分组淘汰设置');
-  removeAttachmentFiles(all('SELECT path FROM attachments WHERE leg_id = ?', id));
-  run('DELETE FROM legs WHERE id = ?', id);
+  const files = all<{ path: string }>('SELECT path FROM attachments WHERE leg_id = ?', id);
+  tx(() => {
+    run('DELETE FROM legs WHERE id = ?', id);
+    if (before.route_group) validateBranchPlacement(before.episode_id);
+  });
+  removeAttachmentFiles(files);
   audit(c.get('user'), 'delete', 'leg', id, before);
   notify('episodes', before.episode_id);
   return c.json({ ok: true });
@@ -500,12 +576,13 @@ episodeRoutes.delete('/legs/:id', hostOnly, (c) => {
 
 episodeRoutes.put('/episodes/:id/legs/order', hostOnly, async (c) => {
   const episodeId = intParam(c, 'id');
-  episodeInEvent(c, episodeId);
-  assertStructureEditable(c, episodeId);
   const { ids } = await body(c);
+  const ep = episodeInEvent(c, episodeId);
+  assertStructureEditable(c, episodeId);
   if (!Array.isArray(ids)) throw bad('ids 必须是数组');
   const types = new Map(all('SELECT id, type FROM legs WHERE episode_id = ?', episodeId).map((l) => [l.id, l.type]));
   const ordered = ids.map((x: unknown) => int(x)).filter((id: number) => types.has(id));
+  if (ep.grouped && (ids.length !== types.size || new Set(ordered).size !== types.size)) throw bad('环节已变化，请刷新后重试');
   const sl = ordered.filter((id: number) => types.get(id) === 'SL');
   const ps = ordered.filter((id: number) => types.get(id) === 'PS');
   const mid = ordered.filter((id: number) => types.get(id) !== 'SL' && types.get(id) !== 'PS');
@@ -517,6 +594,10 @@ episodeRoutes.put('/episodes/:id/legs/order', hostOnly, async (c) => {
   });
   tx(() => {
     finalOrder.forEach((legId: number, i: number) => run('UPDATE legs SET sort = ? WHERE id = ? AND episode_id = ?', i + 1, legId, episodeId));
+    if (ep.grouped) {
+      validateRouteStructure(episodeId);
+      validateBranchPlacement(episodeId);
+    }
   });
   audit(c.get('user'), 'reorder', 'leg', episodeId, undefined, ids);
   notify('episodes', episodeId);

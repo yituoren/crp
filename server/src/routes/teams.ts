@@ -76,6 +76,9 @@ teamRoutes.get('/teams', (c) => c.json({ teams: listTeams(c.get('event').id) }))
 teamRoutes.post('/teams', hostOnly, async (c) => {
   const b = await body(c);
   const eventId = c.get('event').id;
+  if (get("SELECT 1 FROM episodes WHERE event_id=? AND grouped=1 AND status='running'", eventId)) {
+    throw bad('分组赛段正在进行，无法添加未选组的队伍');
+  }
   const count = get<{ n: number }>('SELECT COUNT(*) AS n FROM teams WHERE event_id = ?', eventId)!.n;
   const name = pad2(count + 1); // numbers are generated from the order
   let code = str(b.code, 20) || `T${count + 1}`;
@@ -122,7 +125,13 @@ teamRoutes.put('/teams/:id', hostOnly, async (c) => {
   const sort = before.sort; // order is changed through PUT /teams/order
   let locked: number | null = before.locked_from_leg_id ?? null;
   if (status === 'withdrawn' && before.status !== 'withdrawn') locked = lockFromAfterLastRecord(c.get('event').id, id); // withdrawal: earlier records stay, later legs are locked
-  if (status === 'alive' && before.status === 'withdrawn') locked = null;
+  if (status === 'alive' && before.status === 'withdrawn') {
+    if (get(`SELECT 1 FROM episodes e WHERE e.event_id=? AND e.grouped=1 AND e.status='running'
+        AND NOT EXISTS (SELECT 1 FROM episode_groups g WHERE g.episode_id=e.id AND g.team_id=?)`, before.event_id, id)) {
+      throw bad('该队未参加正在进行的分组赛段，无法恢复');
+    }
+    locked = null;
+  }
   run('UPDATE teams SET name = ?, members = ?, short_name = ?, status = ?, sort = ?, locked_from_leg_id = ?, eliminated_leg_id = CASE WHEN ? = \'withdrawn\' THEN NULL ELSE eliminated_leg_id END WHERE id = ?', name, members, shortName, status, sort, locked, status, id);
   audit(c.get('user'), 'update', 'team', id, before, { name, members, short_name: shortName, status, sort, locked_from_leg_id: locked });
   recomputeEliminations(c.get('event').id); // withdrawing / restoring changes which teams take part
@@ -133,6 +142,7 @@ teamRoutes.put('/teams/:id', hostOnly, async (c) => {
 teamRoutes.delete('/teams/:id', hostOnly, (c) => {
   const id = intParam(c, 'id');
   const before = teamInEvent(c, id);
+  if (get('SELECT 1 FROM episode_groups WHERE team_id=?', id)) throw bad('该队已有赛段选组记录，请先撤销对应的选组或重置赛段');
   tx(() => {
     // delete everything of the team: progress, penalties, results, ledger, references as target / partner, follow assignments
     run('DELETE FROM progress WHERE team_id = ?', id);
@@ -153,6 +163,7 @@ teamRoutes.delete('/teams/:id', hostOnly, (c) => {
 
 /** Reset all teams: alive again, balance zero (names untouched) */
 teamRoutes.post('/teams/reset', hostOnly, (c) => {
+  if (get("SELECT 1 FROM episodes WHERE event_id=? AND grouped=1 AND status='running'", c.get('event').id)) throw bad('请先重置正在进行的分组赛段');
   tx(() => {
     run('UPDATE teams SET status = ?, currency = 0, eliminated_leg_id = NULL, locked_from_leg_id = NULL WHERE event_id = ?', 'alive', c.get('event').id);
   });

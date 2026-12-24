@@ -3,7 +3,7 @@
 const { api, apiUrl, serverUrl, authHeader } = require('../../utils/api');
 const race = require('../../utils/race');
 const auth = require('../../utils/auth');
-const { LEG_TYPE_LABEL, legTypeLabel, legName, stockText } = require('../../utils/types');
+const { LEG_TYPE_LABEL, legTypeLabel, routeLegName, stockText } = require('../../utils/types');
 const { fmtDateTime, fmtDurMs } = require('../../utils/time');
 const { fmtMoney, moneyUnit, moneyMode } = require('../../utils/money');
 const { confirm, toast } = require('../../utils/dialogs');
@@ -38,7 +38,7 @@ Page({
   data: {
     ready: false, missing: false, isHost: false, editable: false, cutoffEditable: false, isCoin: false, unit: '元',
     leg: null, info: {}, staff: '', form: {}, cutoffs: [], shop: [], dirty: false,
-    typeLabels: TYPES.map((t) => LEG_TYPE_LABEL[t]), typeIndex: 0, fixed: false, fixedLabel: '',
+    typeLabels: TYPES.map((t) => LEG_TYPE_LABEL[t]), typeIndex: 0, fixed: false, fixedLabel: '', routeLabels: ['A 组', 'B 组'],
     shopLabels: [], attachments: [], canUpload: false, uploading: false,
   },
 
@@ -64,7 +64,8 @@ Page({
     this.setData({
       ready: true, missing: false, isHost: auth.isHost, editable: race.episodes.length > 0 && (auth.isAdmin || ep.status === 'pending'), isCoin, unit: moneyUnit(),
       cutoffEditable: auth.isAdmin || (auth.isHost && ep.status !== 'finished'),
-      leg: { id: leg.id, type: leg.type, name: legName(leg), typeLabel: legTypeLabel(leg.type, last) }, staff, canUpload,
+      leg: { id: leg.id, type: leg.type, name: routeLegName(leg), typeLabel: legTypeLabel(leg.type, last) }, staff, canUpload,
+      showRoute: !!(ep.grouped && leg.route_group), canMoveRoute: ep.status === 'pending',
       fixed: leg.type === 'SL' || leg.type === 'PS', fixedLabel: `${legTypeLabel(leg.type, last)}（固定）`,
       info: {
         address: leg.address, mapUrl: leg.map_url, open: leg.open_time || leg.close_time ? `${leg.open_time || '-'} ~ ${leg.close_time || '-'}` : '',
@@ -85,10 +86,12 @@ Page({
     const cutoffs = (l.cutoffs || []).map((c) => ({ id: c.id, name: c.name, start: String(c.start_min), interval: String(c.interval_min), cost: c.cost ? String(c.cost) : '' }));
     this.savedCutoffs = JSON.stringify(cutoffs);
     this.savedGroupDuel = !!l.dt_group_duel;
+    this.savedRoute = l.route_group;
     this.savedDuelWait = l.duel_wait_min == null ? null : l.duel_wait_min;
     this.setData({
       form: { type: l.type, name: l.name, description: l.description, address: l.address, map_url: l.map_url, clue_text: l.clue_text, judge_criteria: l.judge_criteria || '', open_time: l.open_time, close_time: l.close_time, detour_a: l.detour_a, detour_b: l.detour_b, dt_group_duel: this.savedGroupDuel, duel_wait_min: this.savedDuelWait == null ? '' : String(this.savedDuelWait), can_eliminate: !!l.can_eliminate, eliminate_count: l.eliminate_count ? String(l.eliminate_count) : '' },
       typeIndex: Math.max(0, TYPES.indexOf(l.type)),
+      routeIndex: l.route_group === 'B' ? 1 : 0,
       cutoffs,
       shop: (l.shop || []).map((s) => ({ itemId: s.item_id, quantity: s.quantity === null ? '' : String(s.quantity), sold: s.sold, index: race.shopItems.findIndex((it) => it.id === s.item_id) })),
       dirty: false,
@@ -99,6 +102,7 @@ Page({
   touch(patch) { this.setData(Object.assign({ dirty: true }, patch)); },
   onField(e) { this.touch({ [`form.${e.currentTarget.dataset.field}`]: e.detail.value }); },
   pickType(e) { const i = Number(e.detail.value); this.touch({ typeIndex: i, 'form.type': TYPES[i] }); },
+  pickRoute(e) { this.touch({ routeIndex: Number(e.detail.value) }); },
   onGroupDuel(e) { this.touch({ 'form.dt_group_duel': e.detail.checked }); },
   onElim(e) { this.touch({ 'form.can_eliminate': e.detail.checked, 'form.eliminate_count': e.detail.checked ? this.data.form.eliminate_count : '' }); },
   addCutoff() { this.touch({ cutoffs: this.data.cutoffs.concat([{ id: 0, name: '', start: '0', interval: '0', cost: '' }]) }); },
@@ -123,6 +127,8 @@ Page({
     const shopItems = rows.map((r) => ({ item_id: r.itemId, quantity: r.quantity === '' ? null : Number(r.quantity) }));
     const { dt_group_duel, duel_wait_min, ...fields } = f;
     const body = Object.assign(fields, { eliminate_count: f.eliminate_count === '' ? '' : Number(f.eliminate_count) });
+    const route = this.data.routeIndex ? 'B' : 'A';
+    if (this.data.showRoute && this.data.canMoveRoute && this.savedRoute !== route) body.route_group = route;
     if (f.type === 'DT' && this.data.editable && dt_group_duel !== this.savedGroupDuel) body.dt_group_duel = dt_group_duel;
     if (this.data.editable && (f.type === 'FO' || (f.type === 'DT' && dt_group_duel))) {
       const wait = duel_wait_min === '' ? null : Number(duel_wait_min);

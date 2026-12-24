@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive } from 'vue';
+import { computed, reactive, watch } from 'vue';
 import { api } from '@/api';
 import { useAuth } from '@/stores/auth';
 import { useRace } from '@/stores/race';
@@ -17,9 +17,19 @@ const ep = computed(() => race.currentEpisode);
 const form = reactive({ teamId: (props.teamId ?? '') as number | '', minutes: '', reason: '', legId: '' as number | '' });
 const canAdd = computed(() => (props.teamId ? race.canManagePenaltyFor(props.teamId) : race.canManagePenalty));
 // stations may pick any team; follows only their own
-const teamOptions = computed(() => race.teams.filter((t) => race.canManagePenaltyFor(t.id)));
+const teamOptions = computed(() => race.teamsForLeg(props.legId).filter(t => race.canManagePenaltyFor(t.id)));
 // leg options: every leg of the episode, stations only their own legs; "other" is hosts only
-const legOptions = computed(() => (ep.value?.legs ?? []).filter((l) => !race.currencyLegIds || race.currencyLegIds.includes(l.id)));
+const legOptions = computed(() => {
+  const legs = form.teamId ? race.teamLegs(form.teamId) : ep.value?.legs ?? [];
+  return legs.filter(l => !race.currencyLegIds || race.currencyLegIds.includes(l.id));
+});
+watch(legOptions, (options) => {
+  if (form.legId && !options.some(l => l.id === form.legId)) form.legId = '';
+});
+watch(teamOptions, (options) => {
+  if (!props.teamId && !options.some(t => t.id === form.teamId)) form.teamId = '';
+});
+watch(() => props.teamId, (teamId) => { form.teamId = teamId ?? ''; });
 const totals = computed(() => {
   const m = new Map<number, number>();
   for (const p of race.penalties) m.set(p.team_id, (m.get(p.team_id) ?? 0) + p.minutes);

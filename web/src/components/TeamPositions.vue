@@ -77,6 +77,7 @@ watch(() => [liveEpisodes.value.map((e) => e.id).join(), race.progress, race.tea
       <div v-for="t in data.teams" :key="t.id" class="live-row">
         <div class="live-team"><strong>{{ t.label }}</strong><TeamStatus v-if="t.status !== 'alive'" :status="t.status" /></div>
         <div class="live-leg">
+          <span v-if="t.route_group" class="text-xs text-gray live-ep">{{ t.route_group }} 组</span>
           <span v-if="t.epCode" class="text-xs text-gray live-ep">{{ t.epCode }}</span>
           <template v-if="t.finished"><span class="text-success">已到中继站</span></template>
           <template v-else-if="t.currentLeg"><LegTag :type="t.currentLeg.type" /> <span class="live-legname">{{ legName(t.currentLeg) }}</span></template>

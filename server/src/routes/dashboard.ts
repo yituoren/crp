@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { all, get, fromCents } from '../db.js';
+import { all, fromCents } from '../db.js';
 import type { Env } from '../auth.js';
 import { intParam, fmtMoneyServer } from '../util.js';
 import { pitstopRows } from './progress.js';
@@ -13,7 +13,9 @@ export const dashboardRoutes = new Hono<Env>();
 dashboardRoutes.get('/dashboard/:episodeId', (c) => {
   const episodeId = intParam(c, 'episodeId');
   const episode = episodeInEvent(c, episodeId);
-  const legs = all('SELECT id, sort, type, name, record_mode, needs_staff FROM legs WHERE episode_id = ? ORDER BY sort, id', episodeId);
+  const { grouped, group_rank_episode_id, odd_eliminate_rank, ...ordinaryEpisode } = episode;
+  const legs = all(`SELECT id, sort, type, name, record_mode, needs_staff${grouped ? ', route_group' : ''} FROM legs WHERE episode_id = ? ORDER BY sort, id`, episodeId);
+  const groups = new Map(grouped ? all('SELECT team_id, route_group FROM episode_groups WHERE episode_id=?', episodeId).map(g => [g.team_id, g.route_group]) : []);
   const labels = teamLabelMap();
   const teams = all<any>('SELECT id, code, name, status, currency FROM teams WHERE event_id = ? ORDER BY sort, id', c.get('event').id).map((t): any => ({ ...t, label: labels.get(t.id) ?? t.name }));
   const progress = all('SELECT * FROM progress WHERE episode_id = ?', episodeId);
@@ -40,6 +42,7 @@ dashboardRoutes.get('/dashboard/:episodeId', (c) => {
     const finished = currentLeg?.type === 'PS' && !!current?.completed_at;
     return {
       ...t,
+      ...(grouped ? { route_group: groups.get(t.id) ?? null } : {}),
       currency: fromCents(t.currency),
       currentLeg: currentLeg ? { id: currentLeg.id, name: currentLeg.name, type: currentLeg.type, arrived: current.arrived_at, completed: current.completed_at } : null,
       lastActivity,
@@ -54,7 +57,7 @@ dashboardRoutes.get('/dashboard/:episodeId', (c) => {
   }
 
   return c.json({
-    episode,
+    episode: grouped ? episode : ordinaryEpisode,
     legs,
     teams: teamRows,
     progress,

@@ -60,9 +60,9 @@ Component({
       const labels = { A: leg.detour_a || 'A', B: leg.detour_b || 'B' };
       const groups = canPair ? ['A', 'B'].map((key) => {
         const label = labels[key];
-        const candidates = race.aliveTeams().filter((t) => {
+        const candidates = race.teamsForLeg(leg, ep).filter((t) => {
           const p = race.progressOf(t.id, leg.id);
-          return !occupied.has(t.id) && p && p.arrived_at && p.detour_choice === label && label !== '回转' && labels.A !== labels.B;
+          return t.status === 'alive' && !occupied.has(t.id) && p && p.arrived_at && p.detour_choice === label && label !== '回转' && labels.A !== labels.B;
         });
         const picks = this.picks[key].filter((id) => candidates.some((t) => t.id === id));
         this.picks[key] = picks;

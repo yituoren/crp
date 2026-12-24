@@ -39,10 +39,35 @@ function rebuild() {
 const epKey = () => `crp.currentEpisodeId.${auth.event.hash || 'none'}`;
 race.currentEpisode = () => race.episodes.find((e) => e.id === race.currentEpisodeId) || race.episodes[0] || null;
 race.aliveTeams = () => race.teams.filter((t) => t.status === 'alive');
-race.myAssignment = () => race.assignments.find((a) => a.user_id === (auth.user && auth.user.id)) || null;
+race.myAssignment = () => race.assignments.find((a) => a.episode_id === (race.currentEpisode() || {}).id && a.user_id === (auth.user && auth.user.id)) || null;
 race.lastEpisodeId = () => (race.episodes.length ? race.episodes[race.episodes.length - 1].id : 0);
 race.isLastEpisode = (episodeId) => (episodeId || (race.currentEpisode() || {}).id) === race.lastEpisodeId();
 race.progressOf = (teamId, legId) => race.progress.find((p) => p.team_id === teamId && p.leg_id === legId) || null;
+
+/** In a split episode the pit stop is shared, but a team must choose a route before it can race. */
+race.routeGroup = (teamId, ep = race.currentEpisode()) => {
+  const pick = ep && ep.grouped && ep.group_selection && ep.group_selection.picks.find((p) => p.team_id === teamId);
+  return pick ? pick.route_group : null;
+};
+race.teamLegs = (teamId, ep = race.currentEpisode()) => {
+  if (!ep) return [];
+  if (!ep.grouped) return ep.legs;
+  const group = race.routeGroup(teamId, ep);
+  return group ? ep.legs.filter((l) => l.route_group === group || l.type === 'PS') : [];
+};
+race.teamsForLeg = (leg, ep = race.currentEpisode()) => {
+  if (!ep || !ep.grouped) return race.teams;
+  return race.teams.filter((t) => {
+    const group = race.routeGroup(t.id, ep);
+    return group && (!leg || leg.type === 'PS' || leg.route_group === group);
+  });
+};
+race.sameRoute = (teamId, otherId) => {
+  const ep = race.currentEpisode();
+  if (!ep || !ep.grouped) return true;
+  const group = race.routeGroup(teamId, ep);
+  return !!group && group === race.routeGroup(otherId, ep);
+};
 
 /** Active queue state for one team's leg. Only a current match gives a follow a completion token. */
 race.duelState = (teamId, leg) => {
@@ -193,6 +218,14 @@ race.canAdjustCurrencyFor = (teamId) => {
 };
 /** Legs selectable for money and penalty operations: stations only their own legs with no "other"; other roles all legs + other */
 race.currencyLegIds = () => { const a = race.myAssignment(); return !auth.isHost && a && a.role === 'station' ? (a.leg_ids || []) : null; };
+/** The general money and penalty forms also need to respect the station and team's routes. */
+race.operationTeams = (legId) => {
+  const ep = race.currentEpisode();
+  if (!ep || !ep.grouped) return race.teams;
+  const allowed = race.currencyLegIds();
+  const teams = race.teamsForLeg(race.legById.get(legId), ep);
+  return allowed ? teams.filter((t) => race.teamLegs(t.id, ep).some((l) => allowed.includes(l.id))) : teams;
+};
 
 // ---------- roadblock people, cutoffs ----------
 /** Roadblock person options: member names by team size; options over the roadblock-gap limit are hidden (saved / selected always stay) */
@@ -228,13 +261,13 @@ race.cutoffReadyAt = (teamId, leg, cf) => {
 race.parentOf = (legId) => {
   const ep = race.currentEpisode(); if (!ep) return null;
   const i = ep.legs.findIndex((l) => l.id === legId);
-  return i > 0 && ep.legs[i].type === 'SQ' ? ep.legs[i - 1] : null;
+  return i > 0 && ep.legs[i].type === 'SQ' && ep.legs[i - 1].route_group === ep.legs[i].route_group ? ep.legs[i - 1] : null;
 };
 race.branchOf = (legId) => {
   const ep = race.currentEpisode(); if (!ep) return null;
   const i = ep.legs.findIndex((l) => l.id === legId);
   const n = i >= 0 ? ep.legs[i + 1] : undefined;
-  return n && n.type === 'SQ' && ep.legs[i].type !== 'SQ' ? n : null;
+  return n && n.type === 'SQ' && ep.legs[i].type !== 'SQ' && n.route_group === ep.legs[i].route_group ? n : null;
 };
 /** Once the main leg completes, ordinary crew cannot edit its side quest */
 race.branchLocked = (teamId, legId) => {
@@ -261,8 +294,10 @@ race.blockReason = (teamId, legId) => {
     if (ep.status === 'pending') return '赛段尚未开始';
     if (ep.status !== 'running' && !auth.isHost) return '赛段已结束';
   }
-  const idx = ep.legs.findIndex((l) => l.id === legId);
-  const self = ep.legs[idx];
+  const legs = race.teamLegs(teamId, ep);
+  const idx = legs.findIndex((l) => l.id === legId);
+  if (idx < 0) return ep.grouped && !race.routeGroup(teamId, ep) ? '请先选择路线' : '本队不参加该环节';
+  const self = legs[idx];
   const w = race.waitingUntil(teamId, legId);
   if (w) return `${race.waitLabel(teamId, legId)}原地等待中，${fmtTime(w)} 后可记录`;
   if (self && self.type === 'SQ') {
@@ -276,9 +311,12 @@ race.blockReason = (teamId, legId) => {
   if (br) { const bp = race.progressOf(teamId, br.id); if (bp && bp.arrived_at && !bp.completed_at) return '支线进行中，先结束支线'; }
   const missing = [];
   for (let i = 0; i < idx; i++) {
-    const l = ep.legs[i];
+    const l = legs[i];
     const p = race.progressOf(teamId, l.id);
-    if (l.type === 'FF' && p && p.ff_result === 'success') return null;
+    if (l.type === 'FF' && p && p.ff_result === 'success') {
+      if (!l.route_group) return null;
+      if (p.completed_at) break;
+    }
     if (!MANDATORY_TYPES.has(l.type) && !hasDuelQueue(l)) continue;
     if (!p || !p.completed_at) missing.push(legName(l));
   }
@@ -321,8 +359,14 @@ race.selectEpisode = (id) => {
   changed();
   if (race.loaded) race.loadEpisodeScoped();
 };
+let episodeRequest = 0;
+let lastAppliedEpisode = 0;
 race.loadEpisodes = async () => {
-  race.episodes = (await api('/episodes')).episodes;
+  const request = ++episodeRequest;
+  const { episodes } = await api('/episodes');
+  if (request < lastAppliedEpisode) return;
+  lastAppliedEpisode = request;
+  race.episodes = episodes;
   if (!race.loaded) {
     // first load: the running episode (the later one while a continuous episode overlaps its predecessor), else the last selection, else the first
     const running = race.episodes.slice().reverse().find((e) => e.status === 'running');
@@ -345,7 +389,9 @@ race.loadAnnouncements = async () => {
 };
 race.loadAssignments = async () => {
   const ep = race.currentEpisode(); if (!ep) return;
-  race.assignments = (await api(`/episodes/${ep.id}/assignments`)).assignments;
+  const d = await api(`/episodes/${ep.id}/assignments`);
+  if (ep.id !== (race.currentEpisode() || {}).id) return;
+  race.assignments = d.assignments;
   changed();
 };
 let progressRequest = 0;
@@ -374,6 +420,7 @@ race.loadAll = async () => {
 };
 /** Entering another event: clear the previous one */
 race.reset = () => {
+  lastAppliedEpisode = ++episodeRequest;
   lastAppliedProgress = ++progressRequest;
   Object.assign(race, { loaded: false, episodes: [], teams: [], users: [], announcements: [], assignments: [], progress: [], dtDuels: [], duelQueues: [], effects: [], penalties: [], pitstop: [], ledger: [], itemLog: [], cutoffUses: [], lastReadId: 0 });
   race.currentEpisodeId = Number(wx.getStorageSync(epKey()) || 0);
@@ -385,9 +432,15 @@ race.invalidate = async (scope, episodeId) => {
   const mine = !episodeId || episodeId === (ep && ep.id);
   switch (scope) {
     case 'episodes': await race.loadEpisodes(); if (mine) await race.loadAssignments(); break;
-    case 'teams': await race.loadTeams(); break;
+    case 'teams':
+      await race.loadTeams();
+      if (race.episodes.some(e => e.grouped && e.status === 'pending')) await race.loadEpisodes();
+      break;
     case 'assignments': if (mine) await race.loadAssignments(); break;
-    case 'progress': case 'pitstop': await Promise.all([mine ? race.loadProgress() : null, race.loadTeams()]); break; // roadblock counts change with progress
+    case 'progress': case 'pitstop':
+      await Promise.all([mine ? race.loadProgress() : null, race.loadTeams()]); // roadblock counts change with progress
+      if (race.episodes.some(e => e.grouped && e.status === 'pending' && (!episodeId || e.group_rank_episode_id === episodeId))) await race.loadEpisodes();
+      break;
     case 'ledger': await race.loadTeams(); if (mine) await race.loadLedger(); break;
     case 'announcements': await race.loadAnnouncements(); break;
     case 'admin': await Promise.all([race.loadUsers(), race.loadEpisodes(), race.loadTeams(), race.loadShopItems()]); break;

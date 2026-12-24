@@ -124,18 +124,28 @@ export function loadUser(id: number): AuthUser | null {
   return { id: row.id, username: row.username, displayName: row.display_name, role: row.role };
 }
 
+async function verifiedUser(token: string) {
+  try {
+    const payload = await verify(token, SECRET, 'HS256');
+    return loadUser(Number(payload.sub));
+  } catch {
+    return undefined;
+  }
+}
+
+export async function sessionUser(c: Context) {
+  const token = tokenOf(c);
+  return token ? verifiedUser(token) : undefined;
+}
+
 export const authRequired: MiddlewareHandler<Env> = async (c, next) => {
   const token = tokenOf(c);
   if (!token) return c.json({ error: '未登录' }, 401);
-  try {
-    const payload = await verify(token, SECRET, "HS256");
-    const user = loadUser(Number(payload.sub));
-    if (!user) return c.json({ error: '账号不存在或已停用' }, 401);
-    c.set('user', user);
-    await next();
-  } catch {
-    return c.json({ error: '登录已过期，请重新登录' }, 401);
-  }
+  const user = await verifiedUser(token);
+  if (user === null) return c.json({ error: '账号不存在或已停用' }, 401);
+  if (!user) return c.json({ error: '登录已过期，请重新登录' }, 401);
+  c.set('user', user);
+  await next();
 };
 
 export const hostOnly: MiddlewareHandler<Env> = async (c, next) => {

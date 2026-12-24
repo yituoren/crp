@@ -6,7 +6,9 @@ import { serveStatic } from '@hono/node-server/serve-static';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { authRequired, eventContext, type Env } from './auth.js';
+import { get } from './db.js';
+import { groupAccess } from './groupedEpisodes.js';
+import { authRequired, eventContext, isMember, loadEvent, sessionUser, type EventRow, type Env } from './auth.js';
 import { HttpError } from './util.js';
 import { attachRealtime } from './realtime.js';
 import { seed } from './seed.js';
@@ -79,6 +81,37 @@ secured.route('/events/:hash', inEvent);
 api.route('/', secured);
 app.route('/api', api);
 app.notFound((c) => (c.req.path.startsWith('/api/') ? c.json({ error: '接口不存在' }, 404) : c.text('Not found', 404)));
+
+// During the private rollout, serve the separate client only to members of the eligible event.
+// The normal frontend has no private chunks, and a guessed asset URL still requires a live session.
+const privateDir = process.env.PRIVATE_UI_DIR;
+if (privateDir) {
+  const clientHtml = fs.readFileSync(path.join(privateDir, 'index.html'), 'utf8');
+  const clientFiles = serveStatic({
+    root: path.relative(process.cwd(), privateDir),
+    rewriteRequestPath: p => p.slice('/_ui'.length),
+  });
+  app.get('/_ui/*', async (c, next) => {
+    c.header('Cache-Control', 'private, no-store');
+    const user = await sessionUser(c);
+    if (!user) return c.notFound();
+    if (process.env.GROUPED_EPISODES_PUBLIC !== '1') {
+      const code = process.env.GROUPED_EPISODE_CODE?.trim();
+      const event = code && get<EventRow>('SELECT * FROM events WHERE invite_code=?', code);
+      if (!event || !isMember(user, event)) return c.notFound();
+    }
+    return clientFiles(c, next);
+  });
+  app.get('/e/*', async (c, next) => {
+    c.header('Cache-Control', 'private, no-store');
+    const event = loadEvent(c.req.path.split('/')[2] ?? '');
+    if (event && groupAccess(event.invite_code)) {
+      const user = await sessionUser(c);
+      if (user && isMember(user, event)) return c.html(clientHtml);
+    }
+    await next();
+  });
+}
 
 // Static front end (production: the web build is copied into server/public)
 if (fs.existsSync(PUBLIC_DIR)) {

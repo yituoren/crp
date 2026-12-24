@@ -4,6 +4,7 @@ import { completeDuelTeam, undoDuelCompletion } from './duelProgress.js';
 import { SYSTEM_USER } from './episodeStart.js';
 import { recomputeEliminations } from './elimination.js';
 import { taskStartMs } from './progressCore.js';
+import { nextTeamLeg, type RouteGroup } from './teamRoute.js';
 import { audit, bad, HttpError, notify } from './util.js';
 
 type GroupKey = 'A' | 'B' | 'FO';
@@ -12,6 +13,7 @@ export interface DuelRow {
   team_a_id: number; team_b_id: number; winner_team_id: number | null; queued: number; decided_at: string | null; final_pair_known_at: string | null;
 }
 interface QueueLeg {
+  route_group: RouteGroup | null;
   id: number; name: string; event_id: number; episode_id: number; sort: number; type: string; detour_a: string; detour_b: string; duel_wait_min: number;
 }
 interface Runner {
@@ -35,15 +37,16 @@ function contenders(leg: QueueLeg) {
        (sq.arrived_at IS NOT NULL AND sq.completed_at IS NULL) AS in_branch, sq.completed_at AS branch_end
      FROM episodes e JOIN teams t ON t.event_id = e.event_id
      LEFT JOIN progress p ON p.team_id = t.id AND p.leg_id = ?
-     LEFT JOIN legs next ON next.type = 'SQ' AND next.id = (SELECT id FROM legs WHERE episode_id=e.id AND sort>? ORDER BY sort,id LIMIT 1)
+     LEFT JOIN legs next ON next.type = 'SQ' AND next.id = (SELECT id FROM legs WHERE episode_id=e.id AND sort>? AND route_group IS ? ORDER BY sort,id LIMIT 1)
      LEFT JOIN progress sq ON sq.team_id = t.id AND sq.leg_id = next.id
      WHERE e.id = ? AND t.status = 'alive' AND p.completed_at IS NULL
+       AND (e.grouped = 0 OR EXISTS (SELECT 1 FROM episode_groups g WHERE g.episode_id=e.id AND g.team_id=t.id AND g.route_group=?))
        AND NOT EXISTS (SELECT 1 FROM pitstop_results ps WHERE ps.team_id = t.id AND ps.episode_id = e.id AND ps.checkin_at IS NOT NULL)
        AND NOT EXISTS (SELECT 1 FROM progress pp JOIN legs l ON l.id = pp.leg_id
          WHERE pp.team_id = t.id AND pp.episode_id = e.id AND
            ((l.sort > ? AND l.type != 'SQ' AND (pp.arrived_at IS NOT NULL OR pp.completed_at IS NOT NULL)) OR
             (l.sort < ? AND l.type = 'FF' AND pp.ff_result = 'success' AND pp.completed_at IS NOT NULL)))
-     ORDER BY p.arrived_at, p.id, t.id`, leg.id, leg.sort, leg.episode_id, leg.sort, leg.sort);
+     ORDER BY p.arrived_at, p.id, t.id`, leg.id, leg.sort, leg.route_group, leg.episode_id, leg.route_group, leg.sort, leg.sort);
 }
 
 function groupOf(leg: QueueLeg, r: Runner) {
@@ -142,10 +145,9 @@ function syncLane(leg: QueueLeg, key: GroupKey, label: string, runners: Runner[]
   }
   if (Date.parse(deadline) <= Date.parse(at)) {
     completeDuelTeam(leg.episode_id, teamId, leg.id, deadline, SYSTEM_USER.id);
-    const next = get<{ name: string; arrived_at: string | null }>(
-      `SELECT l.name, p.arrived_at FROM legs l LEFT JOIN progress p ON p.leg_id=l.id AND p.team_id=?
-       WHERE l.episode_id=? AND l.sort>? AND l.type!='SQ' ORDER BY l.sort,l.id LIMIT 1`, teamId, leg.episode_id, leg.sort);
-    const destination = next?.arrived_at ? `下一环节：${next.name}。` : '';
+    const next = nextTeamLeg(leg.episode_id, teamId, leg.sort);
+    const startedNext = next && get('SELECT 1 FROM progress WHERE leg_id=? AND team_id=? AND arrived_at IS NOT NULL', next.id, teamId);
+    const destination = startedNext ? `下一环节：${next.name}。` : '';
     const notice = run('INSERT INTO announcements(content,level,created_by,created_at,audience,event_id) VALUES (?,?,?,?,?,?)',
       `本队在「${leg.name}」的末队等待已结束，已自动通过该环节。${destination}`, 'info', SYSTEM_USER.displayName, at,
       `follow:${leg.episode_id}:${teamId}`, leg.event_id);

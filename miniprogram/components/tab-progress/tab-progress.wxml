@@ -2,11 +2,15 @@
 
 <!-- phones: no outer card, the title and the matrix sit on the page -->
 <view class="page-title">进度结算</view>
+<view wx:if="{{route}}" class="mx-routes">
+  <button wx:for="{{routes}}" wx:key="*this" class="btn btn-sm {{route === item ? '' : 'btn-tonal'}}" data-route="{{item}}" bindtap="switchRoute">{{item}} 组进度</button>
+</view>
 <view wx:if="{{empty}}" class="empty-state">本赛段没有需要记录的环节</view>
+<view wx:elif="{{route && !rows.length}}" class="empty-state">尚无队伍选择 {{route}} 组</view>
 <view wx:else class="mx">
   <!-- the team column stays put -->
   <view class="mx-left">
-    <view class="mx-team-head">队伍</view>
+    <view class="mx-team-head">{{route ? '组内名次 · 队伍' : '队伍'}}</view>
     <view wx:for="{{rows}}" wx:key="id" class="mx-team {{item.dim ? 'dim' : ''}}">
       <text wx:if="{{item.rank}}" class="mx-rank {{item.rankCls}}">#{{item.rank}}</text>
       <text class="mx-team-name">{{item.name}}</text>

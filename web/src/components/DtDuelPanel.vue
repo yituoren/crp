@@ -33,7 +33,7 @@ const candidates = computed(() => {
   const busyTeams = new Set(duels.value.filter(d => d.winner_team_id === null).flatMap(d => [d.team_a_id, d.team_b_id]));
   const a = props.leg.detour_a || 'A';
   const b = props.leg.detour_b || 'B';
-  return race.aliveTeams.flatMap(team => {
+  return race.aliveTeams.filter(team => race.onRoute(team.id, props.leg.id)).flatMap(team => {
     const p = race.progressOf(team.id, props.leg.id);
     const choice = p?.detour_choice;
     if (!p?.arrived_at || !choice || choice === '回转' || a === b || busyTeams.has(team.id)) return [];

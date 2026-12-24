@@ -38,7 +38,7 @@ function defeatedTeams(duels) {
 
 Component({
   options: { styleIsolation: 'apply-shared' },
-  data: { empty: false, groups: [], rows: [], gridWidth: 0 },
+  data: { empty: false, groups: [], rows: [], gridWidth: 0, route: '', routes: ['A', 'B'] },
   lifetimes: {
     attached() {
       this.off = race.subscribe(() => this.render());
@@ -48,8 +48,9 @@ Component({
     detached() { this.off && this.off(); this.offTick && this.offTick(); },
   },
   methods: {
+    switchRoute(e) { this.routeChoice = e.currentTarget.dataset.route; this.render(); },
     /** Side quest after a main leg, joined into its group */
-    branchOf(legs, l) { const i = legs.findIndex((x) => x.id === l.id); const n = legs[i + 1]; return n && n.type === 'SQ' ? n : null; },
+    branchOf(legs, l) { const i = legs.findIndex((x) => x.id === l.id); const n = legs[i + 1]; return n && n.type === 'SQ' && n.route_group === l.route_group ? n : null; },
 
     /** Time spent on the side quest (subtracted from the main leg): actual when ended, otherwise until now (or the main leg's end) */
     branchElapsed(teamId, br, mainEndMs) {
@@ -91,6 +92,8 @@ Component({
       if (l.type === 'PS') {
         const r = race.pitstop.find((x) => x.team_id === teamId);
         if (i === 0) return !r || !r.penalty_minutes ? '-' : fmtPenMin(r.penalty_minutes);
+        if (i === 2) return r && r.group_rank ? String(r.group_rank) : '-';
+        if (i === 3) return r && r.rank ? String(r.rank) : '-';
         return r && r.final_time ? fmtTimeSec(r.final_time) : '-';
       }
       const p = race.progressOf(teamId, l.id);
@@ -114,7 +117,12 @@ Component({
       const ep = race.currentEpisode();
       if (!race.loaded || !ep) return;
       this.finished = ep.status === 'finished';
-      const all = ep.legs;
+      if (this.episodeId !== ep.id || !ep.grouped) this.routeChoice = '';
+      this.episodeId = ep.id;
+      const my = race.myAssignment();
+      const mine = my && my.episode_id === ep.id && my.role === 'follow' ? race.routeGroup(my.team_id, ep) : null;
+      const route = ep.grouped ? this.routeChoice || mine || 'A' : '';
+      const all = route ? ep.legs.filter((l) => l.route_group === route || l.type === 'PS') : ep.legs;
       const legs = all.filter((l) => l.type !== 'SQ');
       if (!legs.length) { this.setData({ empty: true, groups: [], rows: [] }); return; }
       const groups = legs.map((l) => {
@@ -124,6 +132,7 @@ Component({
         cols.push({ label: endLabel(l.type), w: W.time }, { label: '用时', w: W.dur });
         const duels = race.dtDuels.filter((d) => d.leg_id === l.id);
         const extras = extraCols(l, duels.length > 0);
+        if (ep.grouped && l.type === 'PS') extras.push('组内排名', '总排名');
         const wins = defeatedTeams(duels);
         for (const label of extras) {
           let w = l.type === 'PS' ? W.dur : W.extra;
@@ -138,13 +147,14 @@ Component({
       const order = (id) => race.episodes.findIndex((e) => e.id === id);
       const cur = order(ep.id);
       const visible = race.teams.filter((t) => {
+        if (route && race.routeGroup(t.id, ep) !== route) return false;
         if (t.status === 'alive') return true;
         const stopLeg = t.status === 'eliminated' ? t.eliminated_leg_id : t.locked_from_leg_id;
         const leg = stopLeg ? race.legById.get(stopLeg) : null;
         return !leg || order(leg.episode_id) >= cur;
       });
       // Standings: pit stop first (server rank: check-in + settled penalty), then by progress depth, ties by the earlier latest record
-      const finalRank = new Map(race.pitstop.map((r) => [r.team_id, r.rank]));
+      const finalRank = new Map(race.pitstop.map((r) => [r.team_id, route ? r.group_rank : r.rank]));
       const key = new Map(visible.map((t) => {
         let depth = 0, at = 0;
         legs.forEach((l, i) => {
@@ -157,9 +167,11 @@ Component({
       const idx = new Map(race.teams.map((t, i) => [t.id, i]));
       const status = (t) => race.statusIn(t.id, ep.id);
       const ordered = visible.slice().sort((a, b) => {
+        const ra = finalRank.get(a.id) || null, rb = finalRank.get(b.id) || null;
+        // A team eliminated at the common finish still has an official rank in its group.
+        if (route && (ra || rb)) return (ra || Infinity) - (rb || Infinity);
         const wa = status(a) !== 'alive' ? 1 : 0, wb = status(b) !== 'alive' ? 1 : 0; // teams out of the race here go last, unranked
         if (wa !== wb) return wa - wb;
-        const ra = finalRank.get(a.id) || null, rb = finalRank.get(b.id) || null;
         if (ra && rb) return ra - rb;
         if (ra || rb) return ra ? -1 : 1;
         const ka = key.get(a.id), kb = key.get(b.id);
@@ -170,7 +182,8 @@ Component({
       let n = 0;
       const rows = ordered.map((t) => {
         const st = status(t);
-        const rank = st === 'alive' ? ++n : 0;
+        const ranked = st === 'alive' || (route && finalRank.get(t.id));
+        const rank = ranked ? ++n : 0;
         return {
           // phones show the rank and the full team label only (status and "last record" are left out, as on the website)
           id: t.id, rank, rankCls: rank && rank <= 3 ? `rank-${rank}` : '', name: t.full_label, dim: st !== 'alive', cells: groups.reduce((a, g) => a.concat(this.groupCells(t.id, g)), []),
@@ -181,7 +194,7 @@ Component({
       const colW = [], colFirst = [];
       groups.forEach((g) => g.cols.forEach((c, i) => { colW.push(c.w); colFirst.push(i === 0); }));
       this.setData({
-        empty: false, rows, colW, colFirst, gridWidth: groups.reduce((s, g) => s + g.width, 0),
+        route, empty: false, rows, colW, colFirst, gridWidth: groups.reduce((s, g) => s + g.width, 0),
         groups: groups.map((g) => ({ id: g.id, type: g.type, name: g.name, branchName: g.branchName, width: g.width, cols: g.cols })),
       });
     },

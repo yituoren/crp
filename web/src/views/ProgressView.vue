@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useAuth } from '@/stores/auth';
 import { useRace } from '@/stores/race';
 import { fmtTime, fmtTimeSec, fmtDurMs, fmtPenMin } from '@/utils/time';
@@ -14,7 +14,12 @@ import TeamStatus from '@/components/TeamStatus.vue';
 const auth = useAuth();
 const race = useRace();
 const ep = computed(() => race.currentEpisode);
-const allLegs = computed(() => ep.value?.legs ?? []);
+const groupFilter = ref('');
+watch([() => ep.value?.id, () => ep.value?.grouped], () => { groupFilter.value = ''; });
+const allLegs = computed(() => {
+  const list = ep.value?.legs ?? [];
+  return groupFilter.value && ep.value?.grouped ? list.filter(l => l.route_group === groupFilter.value || l.type === 'PS') : list;
+});
 /** Matrix column groups: side quests join the main leg's group instead of forming their own */
 const legs = computed(() => allLegs.value.filter((l) => l.type !== 'SQ'));
 const branchOf = (l: { id: number }) => { const i = allLegs.value.findIndex((x) => x.id === l.id); const n = allLegs.value[i + 1]; return n && n.type === 'SQ' ? n : null; };
@@ -103,7 +108,7 @@ function extraCols(l: Leg): string[] {
   if (l.type === 'FF') return ['快进结果'];
   if (l.type === 'UT' || l.type === 'YD') return ['施加对象'];
   if (l.type === 'Union') return ['合作队伍'];
-  if (l.type === 'PS') return ['罚时', '结算'];
+  if (l.type === 'PS') return ep.value?.grouped ? ['罚时', '结算', '组内排名'] : ['罚时', '结算'];
   return [];
 }
 const extraCol = (l: Leg) => extraCols(l).length > 0;
@@ -111,6 +116,7 @@ function extraVal(teamId: number, l: Leg, i = 0): string {
   if (l.type === 'FO' || (l.type === 'DT' && i === 1)) return Array.from(defeatedByLeg.value.get(l.id)?.get(teamId) ?? []).join('、');
   if (l.type === 'PS') {
     const r = race.pitstop.find((x) => x.team_id === teamId);
+    if (i === 2) return r?.group_rank?.toString() ?? '-';
     if (i === 0) return !r || !r.penalty_minutes ? '-' : fmtPenMin(r.penalty_minutes);
     return r?.final_time ? fmtTimeSec(r.final_time) : '-';
   }
@@ -140,7 +146,7 @@ function lastAgo(teamId: number): string {
 
 // ---- Standings: live ranks ----
 // Teams at the pit stop come first by check-in + net penalty (server rank); the rest by progress depth (which leg, started or completed), ties by the latest record time (earlier first); unstarted teams in team order; withdrawn teams last and unranked
-const finalRank = computed(() => new Map(race.pitstop.map((r) => [r.team_id, r.rank])));
+const finalRank = computed(() => new Map(race.pitstop.map(r => [r.team_id, ep.value?.grouped ? r.group_rank : r.rank])));
 /**
  * Teams shown in this episode: a team that was eliminated or withdrew in an earlier episode is left out; in the episode
  * where it stopped it still shows (greyed, later legs empty). The stop leg is the elimination leg, or for a withdrawal
@@ -159,6 +165,7 @@ function stopEpisodeIndex(t: Team): number | null {
 const visibleTeams = computed(() => {
   const cur = epIndex.value.get(ep.value?.id ?? 0) ?? 0;
   return race.teams.filter((t) => {
+    if (ep.value?.grouped && groupFilter.value && race.routeGroups.get(t.id) !== groupFilter.value) return false;
     const i = stopEpisodeIndex(t);
     return i === null || i >= cur;
   });
@@ -176,6 +183,13 @@ const orderedTeams = computed(() => {
   const idx = new Map(race.teams.map((t, i) => [t.id, i]));
   const key = new Map(visibleTeams.value.map((t) => [t.id, progressKey(t.id)]));
   return [...visibleTeams.value].sort((a, b) => {
+    if (ep.value?.grouped) {
+      const group = (race.routeGroups.get(a.id) ?? 'Z').localeCompare(race.routeGroups.get(b.id) ?? 'Z');
+      if (group) return group;
+      // The finish order includes teams eliminated at the common pit stop.
+      const ra = finalRank.value.get(a.id), rb = finalRank.value.get(b.id);
+      if (ra || rb) return (ra ?? Infinity) - (rb ?? Infinity);
+    }
     const wa = statusHere(a) !== 'alive' ? 1 : 0, wb = statusHere(b) !== 'alive' ? 1 : 0; // teams out of the race in this episode go last, unranked
     if (wa !== wb) return wa - wb;
     const ra = finalRank.value.get(a.id) ?? null, rb = finalRank.value.get(b.id) ?? null;
@@ -187,7 +201,27 @@ const orderedTeams = computed(() => {
     return idx.get(a.id)! - idx.get(b.id)!;
   });
 });
-const rankOf = computed(() => { const m = new Map<number, number>(); let n = 0; for (const t of orderedTeams.value) if (statusHere(t) === 'alive') m.set(t.id, ++n); return m; });
+const rankOf = computed(() => {
+  const ranks = new Map<number, number>();
+  let n = 0;
+  let lastGroup: string | undefined;
+  for (const t of orderedTeams.value) {
+    const group = race.routeGroups.get(t.id);
+    if (ep.value?.grouped && !group) continue;
+    if (group !== lastGroup) { n = 0; lastGroup = group; }
+    const finish = ep.value?.grouped ? finalRank.value.get(t.id) : null;
+    if (finish || statusHere(t) === 'alive') {
+      n++;
+      ranks.set(t.id, finish ?? n);
+    }
+  }
+  return ranks;
+});
+function teamPrefix(id: number) {
+  if (!ep.value?.grouped) return '';
+  const group = race.routeGroups.get(id);
+  return group ? `${group} 组 · ` : '待选组 · ';
+}
 /** Cell background by column kind: times, durations / penalties, task details, blanks */
 type CellKind = 'time' | 'dur' | 'extra';
 const kindCls = (text: string, kind: CellKind) => (!text || text === '-' ? 'mx2-c-blank' : `mx2-c-${kind}`);
@@ -200,6 +234,7 @@ const ui = useUi();
 function legRanks(l: { id: number; type: string }): Map<number, number> {
   const done: { id: number; t: number }[] = [];
   for (const tm of visibleTeams.value) {
+    if (!race.onRoute(tm.id, l.id)) continue;
     const fin = l.type === 'PS' ? race.pitstop.find((x) => x.team_id === tm.id)?.final_time ?? race.progressOf(tm.id, l.id)?.completed_at : race.progressOf(tm.id, l.id)?.completed_at;
     if (fin) done.push({ id: tm.id, t: new Date(fin).getTime() });
   }
@@ -218,16 +253,20 @@ async function exportXlsx() {
       ? [{ label: endLabel(l.type) }]
       : [{ label: startLabel(l.type) }, ...(br ? [{ label: '支线开始', branch: true }, { label: '支线结束', branch: true }, { label: '支线用时', branch: true }] : []), { label: endLabel(l.type) }, { label: '用时' }];
     // the current rank (after this leg) is the last column of every leg group
-    return { title: `${typeCode(l.type)} · ${legName(l)}${br ? `　/　SQ · ${legName(br)}` : ''}`, type: l.type, subs: [...subs, ...extraCols(l).map((c) => ({ label: c })), { label: '当前排名' }] };
+    const columns = extraCols(l).map(label => ({ label }));
+    if (!(e.grouped && l.type === 'PS')) columns.push({ label: e.grouped ? '组内排名' : '当前排名' });
+    return { title: `${typeCode(l.type)} · ${legName(l)}${br ? `　/　SQ · ${legName(br)}` : ''}`, type: l.type, subs: [...subs, ...columns] };
   });
   const ranks = legs.value.map((l) => legRanks(l));
   // teams in number order (race.teams is sorted by number), only those shown in this episode
   const rows: ExportRow[] = visibleTeams.value.map((t) => ({
-    label: t.full_label,
+    label: teamPrefix(t.id) + t.full_label,
     groups: legs.value.map((l, li) => {
       const isPs = l.type === 'PS';
+      if (!race.onRoute(t.id, l.id)) return groups[li]!.subs.map(() => cellOf(''));
       const r = ranks[li]!.get(t.id);
-      const tail = [...extraCols(l).map((_, i) => cellOf(extraVal(t.id, l, i))), cellOf(r ? String(r) : '-')];
+      const tail = extraCols(l).map((_, i) => cellOf(extraVal(t.id, l, i)));
+      if (!(e.grouped && isPs)) tail.push(cellOf(r ? String(r) : '-'));
       const hit = race.startDelayed(t.id, l.id);
       if (isSingleCol(l)) { const c = cell(t.id, l.id, true, isPs); return [cellOf(c.start, hit), ...tail]; }
       const c = cell(t.id, l.id, false, isPs); const b = branchCell(t.id, l.id);
@@ -241,7 +280,8 @@ async function exportXlsx() {
   }));
   const day = new Date(now.value).toISOString().slice(0, 10);
   exporting.value = true;
-  try { await exportProgressXlsx({ title: `${e.code} 进度结算`, groups, rows }, `${auth.event.name}_${e.code}_进度结算_${day}.xlsx`); }
+  const scope = e.grouped && groupFilter.value ? `_${groupFilter.value}组` : '';
+  try { await exportProgressXlsx({ title: `${e.code}${scope} 进度结算`, groups, rows }, `${auth.event.name}_${e.code}${scope}_进度结算_${day}.xlsx`); }
   catch (err) { ui.error(err); }
   finally { exporting.value = false; }
 }
@@ -252,7 +292,9 @@ async function exportXlsx() {
 
   <!-- Progress matrix -->
   <div class="card card-table">
-    <div class="card-header"><span>进度结算</span><button v-if="legs.length" class="btn btn-text btn-sm" :disabled="exporting" @click="exportXlsx"><Icon name="download" size="16" />{{ exporting ? '导出中…' : '导出表格' }}</button></div>
+    <div class="card-header"><span>进度结算</span>
+      <MSelect v-if="ep?.grouped" v-model="groupFilter" sm :options="[{ value: '', label: '全部路线' }, { value: 'A', label: 'A 组' }, { value: 'B', label: 'B 组' }]" />
+      <button v-if="legs.length" class="btn btn-text btn-sm" :disabled="exporting" @click="exportXlsx"><Icon name="download" size="16" />{{ exporting ? '导出中…' : '导出表格' }}</button></div>
     <div v-if="!legs.length" class="empty-state">本赛段没有需要记录的环节</div>
     <div v-else class="matrix-scroll">
       <table class="table mx2">
@@ -280,23 +322,26 @@ async function exportXlsx() {
           <tr v-for="t in orderedTeams" :key="t.id">
             <td class="mx2-team">
               <div class="flex" style="gap: 6px; flex-wrap: nowrap"><span v-if="rankOf.get(t.id)" class="mx2-rank" :class="'rank-' + rankOf.get(t.id)">#{{ rankOf.get(t.id) }}</span><strong><span class="mx2-team-full">{{ t.full_label }}</span><span class="mx2-team-short">{{ t.name }}</span></strong><TeamStatus :status="statusHere(t)" class="mx2-team-status" /></div>
-              <div class="text-xs text-gray mx2-team-ago">{{ lastAgo(t.id) || '尚无记录' }}</div>
+              <div class="text-xs text-gray mx2-team-ago">{{ teamPrefix(t.id) }}{{ lastAgo(t.id) || '尚无记录' }}</div>
             </td>
             <template v-for="l in legs" :key="l.id">
-              <template v-if="isSingleCol(l)">
-                <td class="mx2-cell mx2-first" :class="[cell(t.id, l.id, true, l.type === 'PS').cls, kindCls(cell(t.id, l.id, true, l.type === 'PS').start, 'time'), { 'mx2-last': !extraCol(l), 'mx2-hit': race.startDelayed(t.id, l.id) }]" :title="hitTitle(t.id, l.id)">{{ cell(t.id, l.id, true, l.type === 'PS').start }}</td>
-              </template>
+              <td v-if="!race.onRoute(t.id, l.id)" :colspan="colspanOf(l)" class="mx2-cell mx2-first mx2-last mx2-c-blank" title="本队不经过本环节">—</td>
               <template v-else>
-                <td class="mx2-cell mx2-first" :class="[cell(t.id, l.id, false, l.type === 'PS').cls, kindCls(cell(t.id, l.id, false, l.type === 'PS').start, 'time'), { 'mx2-hit': race.startDelayed(t.id, l.id) }]" :title="hitTitle(t.id, l.id)">{{ cell(t.id, l.id, false, l.type === 'PS').start }}</td>
-                <template v-if="branchOf(l)">
-                  <td class="mx2-cell mx2-branch" :class="[branchCell(t.id, l.id).cls, kindCls(branchCell(t.id, l.id).start, 'time')]">{{ branchCell(t.id, l.id).start }}</td>
-                  <td class="mx2-cell mx2-branch" :class="[branchCell(t.id, l.id).cls, kindCls(branchCell(t.id, l.id).end, 'time')]">{{ branchCell(t.id, l.id).end }}</td>
-                  <td class="mx2-cell mx2-branch" :class="[branchCell(t.id, l.id).cls, kindCls(branchCell(t.id, l.id).dur, 'dur')]" :title="penTitle(t.id, branchOf(l)!.id)">{{ branchCell(t.id, l.id).dur }}</td>
+                <template v-if="isSingleCol(l)">
+                  <td class="mx2-cell mx2-first" :class="[cell(t.id, l.id, true, l.type === 'PS').cls, kindCls(cell(t.id, l.id, true, l.type === 'PS').start, 'time'), { 'mx2-last': !extraCol(l), 'mx2-hit': race.startDelayed(t.id, l.id) }]" :title="hitTitle(t.id, l.id)">{{ cell(t.id, l.id, true, l.type === 'PS').start }}</td>
                 </template>
-                <td class="mx2-cell" :class="[cell(t.id, l.id, false, l.type === 'PS').cls, kindCls(cell(t.id, l.id, false, l.type === 'PS').end, 'time'), { 'mx2-hit': !!race.uturnOn(t.id, l.id) }]" :title="uturnTitle(t.id, l.id)">{{ cell(t.id, l.id, false, l.type === 'PS').end }}</td>
-                <td class="mx2-cell" :class="[cell(t.id, l.id, false, l.type === 'PS').cls, kindCls(cell(t.id, l.id, false, l.type === 'PS').dur, 'dur'), { 'mx2-last': !extraCol(l) }]" :title="penTitle(t.id, l.id)">{{ cell(t.id, l.id, false, l.type === 'PS').dur }}</td>
+                <template v-else>
+                  <td class="mx2-cell mx2-first" :class="[cell(t.id, l.id, false, l.type === 'PS').cls, kindCls(cell(t.id, l.id, false, l.type === 'PS').start, 'time'), { 'mx2-hit': race.startDelayed(t.id, l.id) }]" :title="hitTitle(t.id, l.id)">{{ cell(t.id, l.id, false, l.type === 'PS').start }}</td>
+                  <template v-if="branchOf(l)">
+                    <td class="mx2-cell mx2-branch" :class="[branchCell(t.id, l.id).cls, kindCls(branchCell(t.id, l.id).start, 'time')]">{{ branchCell(t.id, l.id).start }}</td>
+                    <td class="mx2-cell mx2-branch" :class="[branchCell(t.id, l.id).cls, kindCls(branchCell(t.id, l.id).end, 'time')]">{{ branchCell(t.id, l.id).end }}</td>
+                    <td class="mx2-cell mx2-branch" :class="[branchCell(t.id, l.id).cls, kindCls(branchCell(t.id, l.id).dur, 'dur')]" :title="penTitle(t.id, branchOf(l)!.id)">{{ branchCell(t.id, l.id).dur }}</td>
+                  </template>
+                  <td class="mx2-cell" :class="[cell(t.id, l.id, false, l.type === 'PS').cls, kindCls(cell(t.id, l.id, false, l.type === 'PS').end, 'time'), { 'mx2-hit': !!race.uturnOn(t.id, l.id) }]" :title="uturnTitle(t.id, l.id)">{{ cell(t.id, l.id, false, l.type === 'PS').end }}</td>
+                  <td class="mx2-cell" :class="[cell(t.id, l.id, false, l.type === 'PS').cls, kindCls(cell(t.id, l.id, false, l.type === 'PS').dur, 'dur'), { 'mx2-last': !extraCol(l) }]" :title="penTitle(t.id, l.id)">{{ cell(t.id, l.id, false, l.type === 'PS').dur }}</td>
+                </template>
+                <td v-for="(c, i) in extraCols(l)" :key="c" class="mx2-cell mx2-extra" :class="[kindCls(extraVal(t.id, l, i), extraKind(l, i)), { 'mx2-last': i === extraCols(l).length - 1 }]">{{ extraVal(t.id, l, i) }}</td>
               </template>
-              <td v-for="(c, i) in extraCols(l)" :key="c" class="mx2-cell mx2-extra" :class="[kindCls(extraVal(t.id, l, i), extraKind(l, i)), { 'mx2-last': i === extraCols(l).length - 1 }]">{{ extraVal(t.id, l, i) }}</td>
             </template>
           </tr>
         </tbody>

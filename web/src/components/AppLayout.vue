@@ -20,7 +20,10 @@ const hash = computed(() => String(route.params.hash ?? ''));
 async function enterEvent() {
   race.reset();
   try {
-    await auth.loadEvent(hash.value);
+    if (await auth.loadEvent(hash.value)) {
+      window.location.reload();
+      return;
+    }
     await race.loadAll();
   } catch (e) {
     ui.error(e);

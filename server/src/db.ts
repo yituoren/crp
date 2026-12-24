@@ -527,6 +527,21 @@ if (getSetting('currency_unit') !== 'cent') {
 ensureColumn('episodes', 'eliminate_dt_leg_id', 'INTEGER');
 ensureColumn('episodes', 'eliminate_a_count', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('episodes', 'eliminate_b_count', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('episodes', 'grouped', 'INTEGER NOT NULL DEFAULT 0 CHECK (grouped IN (0, 1))');
+ensureColumn('episodes', 'group_rank_episode_id', 'INTEGER');
+ensureColumn('episodes', 'odd_eliminate_rank', 'INTEGER CHECK (odd_eliminate_rank >= 1)');
+ensureColumn('legs', 'route_group', "TEXT CHECK (route_group IS NULL OR (route_group IN ('A', 'B') AND type != 'PS'))");
+db.exec(`
+CREATE TABLE IF NOT EXISTS episode_groups (
+  episode_id INTEGER NOT NULL REFERENCES episodes(id) ON DELETE CASCADE,
+  team_id INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+  route_group TEXT NOT NULL CHECK (route_group IN ('A', 'B')),
+  pick_order INTEGER NOT NULL CHECK (pick_order > 0),
+  is_odd INTEGER NOT NULL DEFAULT 0 CHECK (is_odd IN (0, 1)),
+  PRIMARY KEY (episode_id, team_id),
+  UNIQUE (episode_id, pick_order)
+);
+`);
 ensureColumn('legs', 'dt_group_duel', "INTEGER NOT NULL DEFAULT 0 CHECK (dt_group_duel = 0 OR (dt_group_duel = 1 AND type = 'DT'))");
 
 ensureColumn('legs', 'duel_wait_min', `INTEGER CHECK (duel_wait_min IS NULL OR

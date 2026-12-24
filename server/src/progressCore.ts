@@ -1,4 +1,5 @@
 import { all, get, run, now } from './db.js';
+import { nextTeamLeg, teamLegs } from './teamRoute.js';
 
 // Low-level progress writes and chaining, shared by the progress routes and automatic departures
 
@@ -34,7 +35,7 @@ export function emptyProgress() {
  */
 export function chainAfterComplete(episodeId: number, teamId: number, sort: number, endAt: string | null, userId: number, legType = '') {
   if (!endAt || legType === 'SQ') return; // finishing a side quest does not chain the next leg
-  const nextLeg = get("SELECT id FROM legs WHERE episode_id = ? AND sort > ? AND type != 'SQ' ORDER BY sort, id LIMIT 1", episodeId, sort);
+  const nextLeg = nextTeamLeg(episodeId, teamId, sort);
   if (nextLeg) {
     const np = get('SELECT * FROM progress WHERE episode_id = ? AND team_id = ? AND leg_id = ?', episodeId, teamId, nextLeg.id) ?? emptyProgress();
     if (!np.completed_at) upsertProgress(episodeId, teamId, nextLeg.id, { ...np, arrived_at: chainedStart(episodeId, teamId, nextLeg.id, endAt) }, userId);
@@ -66,13 +67,14 @@ export function upsertProgress(episodeId: number, teamId: number, legId: number,
 
 export function branchLegOf(leg: { id: number; episode_id: number; sort: number; type: string }) {
   if (leg.type === 'SQ') return null;
-  const next = get<{ id: number; type: string }>('SELECT id, type FROM legs WHERE episode_id = ? AND sort > ? ORDER BY sort, id LIMIT 1', leg.episode_id, leg.sort);
+  const next = get<{ id: number; type: string }>(`SELECT id, type FROM legs WHERE episode_id = ? AND sort > ?
+    AND route_group IS (SELECT route_group FROM legs WHERE id = ?) ORDER BY sort, id LIMIT 1`, leg.episode_id, leg.sort, leg.id);
   return next?.type === 'SQ' ? next : null;
 }
 /** After undoing a completion: clear the next leg's start time if it was only chained from this one */
 export function unchainAfterUndo(episodeId: number, teamId: number, sort: number, oldEnd: string, userId: number, legType = '') {
   if (legType === 'SQ') return;
-  const nextLeg = get("SELECT id FROM legs WHERE episode_id = ? AND sort > ? AND type != 'SQ' ORDER BY sort, id LIMIT 1", episodeId, sort);
+  const nextLeg = nextTeamLeg(episodeId, teamId, sort);
   if (!nextLeg) return;
   const np = get('SELECT * FROM progress WHERE episode_id = ? AND team_id = ? AND leg_id = ?', episodeId, teamId, nextLeg.id);
   if (np && !np.completed_at && np.arrived_at === chainedStart(episodeId, teamId, nextLeg.id, oldEnd, false)) upsertProgress(episodeId, teamId, nextLeg.id, { ...np, arrived_at: null }, userId);
@@ -98,7 +100,7 @@ type SettleProgress = { leg_id: number; arrived_at: string | null; completed_at:
 
 /** A team's settlement in an episode: minutes to wait out per leg, and the open net (not settled yet) on reaching each leg */
 export function settlementOf(episodeId: number, teamId: number): { wait: Map<number, number>; openBefore: Map<number, number> } {
-  const legs = all<SettleLeg>('SELECT id, can_eliminate, eliminate_count FROM legs WHERE episode_id = ? ORDER BY sort, id', episodeId);
+  const legs = teamLegs(episodeId, teamId);
   const net = new Map(all<{ leg_id: number; m: number }>('SELECT leg_id, SUM(minutes) AS m FROM penalties WHERE episode_id = ? AND team_id = ? AND leg_id IS NOT NULL GROUP BY leg_id', episodeId, teamId).map((r) => [r.leg_id, r.m ?? 0]));
   const prog = new Map(all<SettleProgress>('SELECT leg_id, arrived_at, completed_at, settle_min FROM progress WHERE episode_id = ? AND team_id = ?', episodeId, teamId).map((p) => [p.leg_id, p]));
   const wait = new Map<number, number>(), openBefore = new Map<number, number>();
@@ -146,8 +148,8 @@ export function currentLegOf(episodeId: number, teamId: number): number | null {
 }
 
 /** Final ranking of an episode (team ids in order): pit-stop check-in (manual wins) + the net penalty settled there; withdrawn teams are not ranked; teams without a result follow in team order */
-export function finalRanking(episodeId: number): number[] {
-  const ep = get<{ event_id: number }>('SELECT event_id FROM episodes WHERE id = ?', episodeId);
+export function finalRanking(episodeId: number, useDisplayedTies = false): number[] {
+  const ep = get<{ event_id: number; grouped: number }>('SELECT event_id, grouped FROM episodes WHERE id = ?', episodeId);
   if (!ep) return [];
   const psLeg = get<{ id: number }>("SELECT id FROM legs WHERE episode_id = ? AND type = 'PS' ORDER BY sort DESC LIMIT 1", episodeId);
   const teams = all<{ id: number; status: string }>('SELECT id, status FROM teams WHERE event_id = ? ORDER BY sort, id', ep.event_id);
@@ -159,7 +161,8 @@ export function finalRanking(episodeId: number): number[] {
     .filter((t) => t.status !== 'withdrawn')
     .map((t) => { const c = manual.get(t.id) ?? auto.get(t.id) ?? null; return { id: t.id, ms: c ? new Date(c).getTime() + (pen.get(t.id) ?? 0) * 60000 : null }; })
     .filter((x) => x.ms !== null)
-    .sort((a, b) => a.ms! - b.ms! || a.id - b.id)
+    // Ordinary pit-stop tables retain team order for ties. Legacy departures break ties by ID.
+    .sort((a, b) => a.ms! - b.ms! || (useDisplayedTies && !ep.grouped ? 0 : a.id - b.id))
     .map((x) => x.id);
   const seen = new Set(ranked);
   return [...ranked, ...teams.filter((t) => !seen.has(t.id)).map((t) => t.id)];

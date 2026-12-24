@@ -106,6 +106,29 @@ export const useRace = defineStore('race', () => {
   const loaded = ref(false);
 
   const currentEpisode = computed(() => episodes.value.find((e) => e.id === currentEpisodeId.value) ?? episodes.value[0] ?? null);
+  const routeGroups = computed(() => new Map(currentEpisode.value?.group_selection?.picks.map(p => [p.team_id, p.route_group])));
+  function teamLegs(teamId: number) {
+    const ep = currentEpisode.value;
+    if (!ep?.grouped) return ep?.legs ?? [];
+    const group = routeGroups.value.get(teamId);
+    return group ? ep.legs.filter(l => l.route_group === group || l.type === 'PS') : [];
+  }
+  function onRoute(teamId: number, legId: number) {
+    if (!currentEpisode.value?.grouped) return true;
+    const group = routeGroups.value.get(teamId);
+    const leg = legById.value.get(legId);
+    return !!group && !!leg && leg.episode_id === currentEpisode.value.id && (leg.type === 'PS' || leg.route_group === group);
+  }
+  function sameRoute(teamId: number, otherId: number) {
+    if (!currentEpisode.value?.grouped) return true;
+    const group = routeGroups.value.get(teamId);
+    return !!group && group === routeGroups.value.get(otherId);
+  }
+  function teamsForLeg(legId?: number) {
+    if (!currentEpisode.value?.grouped) return teams.value;
+    return teams.value.filter(t => legId ? onRoute(t.id, legId)
+      : routeGroups.value.has(t.id) && (!currencyLegIds.value || currencyLegIds.value.some(id => onRoute(t.id, id))));
+  }
   const aliveTeams = computed(() => teams.value.filter((t) => t.status === 'alive'));
   const myAssignment = computed(() => assignments.value.find((a) => a.user_id === auth.user?.id) ?? null);
   const teamById = computed(() => new Map(teams.value.map((t) => [t.id, t])));
@@ -145,7 +168,8 @@ export const useRace = defineStore('race', () => {
     return null;
   }
   /** Time records (regular buttons): admin any; host any; follow only its team; stations never; nobody after the episode ends */
-  function canRecord(teamId: number, _legId: number) {
+  function canRecord(teamId: number, legId: number) {
+    if (!onRoute(teamId, legId)) return false;
     if (auth.isAdmin) return true;
     if (episodeFinished.value || teamLocked(teamId)) return false;
     if (auth.isHost) return true;
@@ -269,8 +293,10 @@ export const useRace = defineStore('race', () => {
       if (ep.status === 'pending') return '赛段尚未开始';
       if (ep.status !== 'running' && !auth.isHost) return '赛段已结束';
     }
-    const idx = ep.legs.findIndex((l) => l.id === legId);
-    const self = ep.legs[idx];
+    const route = teamLegs(teamId);
+    const idx = route.findIndex((l) => l.id === legId);
+    if (idx < 0) return '本队不经过该环节';
+    const self = route[idx];
     { const w = waitingUntil(teamId, legId); if (w) return `${waitLabel(teamId, legId)}原地等待中，${new Date(w).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })} 后可记录`; }
     if (self?.type === 'SQ') {
       // Side quest: can be entered while the main leg runs, mandatory legs are not checked
@@ -284,7 +310,7 @@ export const useRace = defineStore('race', () => {
     if (br) { const bp = progressOf(teamId, br.id); if (bp?.arrived_at && !bp.completed_at) return '支线进行中，先结束支线'; }
     const missing: string[] = [];
     for (let i = 0; i < idx; i++) {
-      const l = ep.legs[i]!;
+      const l = route[i]!;
       const p = progressOf(teamId, l.id);
       if (l.type === 'FF' && p?.ff_result === 'success') return null;
       if (!MANDATORY_TYPES.has(l.type) && !hasDuelQueue(l)) continue;
@@ -296,8 +322,14 @@ export const useRace = defineStore('race', () => {
     return auth.isHost || (myAssignment.value?.role === 'station' && (myAssignment.value.leg_ids ?? []).includes(legId));
   }
 
+  let episodeRequest = 0;
+  let lastAppliedEpisode = 0;
   async function loadEpisodes() {
-    episodes.value = (await api('/episodes')).episodes;
+    const request = ++episodeRequest;
+    const result = await api('/episodes');
+    if (request < lastAppliedEpisode) return;
+    lastAppliedEpisode = request;
+    episodes.value = result.episodes;
     if (!loaded.value) {
       // First load: default to the running episode (the later one while a continuous episode overlaps its predecessor); otherwise the last selection, otherwise the first. After that only the user switches.
       const running = [...episodes.value].reverse().find((e) => e.status === 'running');
@@ -380,6 +412,7 @@ export const useRace = defineStore('race', () => {
   /** Switching events: clear the previous event's data */
   function reset() {
     lastAppliedProgress = ++progressRequest;
+    lastAppliedEpisode = ++episodeRequest;
     loaded.value = false;
     episodes.value = []; teams.value = []; users.value = []; announcements.value = [];
     assignments.value = []; progress.value = []; dtDuels.value = []; duelQueues.value = []; effects.value = []; penalties.value = []; pitstop.value = []; ledger.value = [];
@@ -398,9 +431,15 @@ export const useRace = defineStore('race', () => {
     const mine = !episodeId || episodeId === currentEpisode.value?.id;
     switch (scope) {
       case 'episodes': await loadEpisodes(); if (mine) await loadAssignments(); break;
-      case 'teams': await loadTeams(); break;
+      case 'teams':
+        await loadTeams();
+        if (episodes.value.some(e => e.grouped && e.status === 'pending')) await loadEpisodes();
+        break;
       case 'assignments': if (mine) await loadAssignments(); break;
-      case 'progress': case 'pitstop': await Promise.all([mine ? loadProgress() : Promise.resolve(), loadTeams()]); break; // roadblock counts change with progress
+      case 'progress': case 'pitstop':
+        await Promise.all([mine ? loadProgress() : Promise.resolve(), loadTeams()]);
+        if (episodes.value.some(e => e.grouped && e.status === 'pending' && (!episodeId || e.group_rank_episode_id === episodeId))) await loadEpisodes();
+        break;
       case 'ledger': await loadTeams(); if (mine) await loadLedger(); break;
       case 'announcements': await loadAnnouncements(); break;
       case 'admin': await Promise.all([loadUsers(), loadEpisodes(), loadTeams(), loadShopItems()]); break;
@@ -409,7 +448,7 @@ export const useRace = defineStore('race', () => {
 
   return {
     episodes, teams, users, announcements, shopItems, loadShopItems, unreadAnnouncements, markAnnouncementsRead, popupAnnouncements, dismissPopup, effects, effectsOn, effectOn, uturnOn, answerTwist, waitingUntil, waitLabel, statusIn, stoppedLabel, taskStart, startDelayed, legPenalty, currentEpisodeId, currentEpisode, assignments, progress, dtDuels, duelQueues, duelState, penalties, pitstop, ledger, loaded,
-    aliveTeams, myAssignment, teamById, legById, lastEpisodeId, isLastEpisode, progressOf, isLocked, teamLocked, lockReason, structureEditable, cutoffUses, cutoffUseCount, cutoffReadyAt, parentOf, branchOf, branchLocked, canRecord, canEdit, canAdjustCurrency, canAdjustCurrencyFor, currencyLegIds, canManagePenalty, canManagePenaltyFor, canRevert, canEliminate, episodePending, episodeFinished, canUploadTo, blockReason, extraMissing, memberOptions,
+    routeGroups, teamLegs, onRoute, sameRoute, teamsForLeg, aliveTeams, myAssignment, teamById, legById, lastEpisodeId, isLastEpisode, progressOf, isLocked, teamLocked, lockReason, structureEditable, cutoffUses, cutoffUseCount, cutoffReadyAt, parentOf, branchOf, branchLocked, canRecord, canEdit, canAdjustCurrency, canAdjustCurrencyFor, currencyLegIds, canManagePenalty, canManagePenaltyFor, canRevert, canEliminate, episodePending, episodeFinished, canUploadTo, blockReason, extraMissing, memberOptions,
     loadAll, reset, loadEpisodes, loadTeams, loadUsers, loadAnnouncements, loadAssignments, loadProgress, loadLedger, loadItemLog, itemLog, selectEpisode, invalidate,
   };
 });

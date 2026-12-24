@@ -7,7 +7,7 @@
     <view class="card-header"><view class="flex"><text>{{ep.name}}</text><text class="badge {{ep.status === 'running' ? 'badge-success' : ep.status === 'finished' ? '' : 'badge-info'}}">{{ep.statusText}}</text></view></view>
     <!-- episode actions: two equal columns on phones -->
     <view wx:if="{{isHost}}" class="ep-actions">
-      <button wx:if="{{ep.status !== 'running'}}" class="btn btn-sm" bindtap="startEpisode"><icon-m name="play_arrow" size="18" color="#ffffff" />开始赛段</button>
+      <button wx:if="{{ep.status !== 'running'}}" disabled="{{ep.grouped && ep.status === 'pending' && (!selection || !selection.ready || !routesReady)}}" class="btn btn-sm" bindtap="startEpisode"><icon-m name="play_arrow" size="18" color="#ffffff" />开始赛段</button>
       <button wx:else class="btn btn-tonal btn-sm" bindtap="finishEpisode"><icon-m name="flag" size="16" color="#041e49" />结束赛段</button>
       <button class="btn btn-text btn-sm" bindtap="openEdit"><icon-m name="edit" size="16" color="#0b57d0" />编辑赛段</button>
       <button class="btn btn-text btn-sm te-danger" bindtap="resetEpisode"><icon-m name="restart_alt" size="16" color="#b3261e" />重置赛段</button>
@@ -17,16 +17,37 @@
     <view wx:if="{{ep.notes}}" class="pre mt-1">{{ep.notes}}</view>
   </view>
 
+  <view wx:if="{{selection}}" class="card">
+    <view class="card-header"><text>路线选组</text><text class="text-sm text-gray">{{selection.ready ? '已选完' : '已选 ' + selection.picked + ' / ' + selection.total}}</text></view>
+    <view wx:if="{{selection.blocked}}" class="alert alert-warning">{{selection.blocked}}</view>
+    <view wx:elif="{{!selection.ready && selection.next}}" class="te-next">轮到 {{selection.next}} 选组</view>
+    <view wx:if="{{selection.order}}" class="text-sm text-gray te-order">{{selection.source}} 排名顺序　{{selection.order}}</view>
+    <view class="te-groups">
+      <view wx:for="{{selection.groups}}" wx:key="group" class="te-group">
+        <view class="flex-between"><text class="strong">{{item.group}} 组</text><text class="text-xs text-gray">{{item.count}} 队</text></view>
+        <text class="text-sm te-members">{{item.members || '尚未选入'}}</text>
+        <button wx:if="{{selection.canChoose}}" class="btn btn-sm" disabled="{{choosing || item.full}}" data-group="{{item.group}}" bindtap="chooseRoute">{{item.full ? '已满' : '选 ' + item.group + ' 组'}}</button>
+      </view>
+    </view>
+    <view wx:if="{{ep.status === 'pending' && !selection.ready && selection.total}}" class="text-xs text-gray">每组先选满 {{selection.capacity}} 队。{{selection.total % 2 === 1 ? '最后一队可任选一组。' : ''}}</view>
+    <view wx:if="{{selection.canUndo}}" class="te-undo"><button class="btn btn-sm btn-text" disabled="{{choosing}}" bindtap="chooseRoute">撤销 {{selection.lastLabel}} 的选组</button></view>
+  </view>
+
+  <view wx:if="{{ep.grouped}}" class="te-groups">
+    <button wx:for="{{routes}}" wx:key="*this" class="btn btn-sm {{route === item ? '' : 'btn-tonal'}}" data-route="{{item}}" bindtap="switchRoute">{{item}} 组路线</button>
+  </view>
   <view class="flex-between te-head">
     <text class="section-title">环节列表（{{ep.legCount}}）</text>
-    <button wx:if="{{editable}}" class="btn btn-sm" bindtap="addLeg"><icon-m name="add" size="16" color="#ffffff" />添加环节</button>
+    <button wx:if="{{editable}}" class="btn btn-sm" bindtap="addLeg"><icon-m name="add" size="16" color="#ffffff" />添加{{route ? ' ' + route + ' 组' : ''}}环节</button>
   </view>
-  <view wx:if="{{editable}}" class="text-xs text-gray te-tip">长按环节卡片调整顺序，起跑线和中继站固定</view>
+  <view wx:if="{{editable && ep.grouped && !routesReady}}" class="alert alert-warning">请为两组各添加至少一个主线环节，选组完成后即可开赛。</view>
+  <view wx:if="{{editable}}" class="text-xs text-gray te-tip">{{ep.grouped ? '长按调整本组顺序，两组共用同一个终点。' : '长按环节卡片调整顺序，起跑线和中继站固定'}}</view>
   <view wx:if="{{!legs.length}}" class="empty-state">暂无环节，{{isHost ? '请点击右上角添加' : '请等待主办添加'}}</view>
   <view class="te-legs">
     <view wx:for="{{legs}}" wx:key="id" class="leg-item" hover-class="leg-item-hover" data-id="{{item.id}}" bindtap="openLeg" bindlongpress="moveLeg">
       <view class="flex-between te-leg-head">
         <leg-tag type="{{item.type}}" episode-id="{{ep.id}}" full />
+        <text wx:if="{{ep.grouped && item.type === 'PS'}}" class="badge badge-info">两组共用</text>
         <view wx:if="{{editable && !item.fixed}}" class="te-del" data-id="{{item.id}}" catchtap="deleteLeg"><icon-m name="delete" size="18" color="#b3261e" /></view>
       </view>
       <view class="te-leg-name">{{item.name}}</view>
@@ -40,14 +61,19 @@
 <block wx:if="{{editing}}">
   <view class="sheet-scrim" bindtap="closeEdit" catchtouchmove="noop"></view>
   <view class="sheet">
-    <view class="sheet-title">编辑赛段</view>
+    <view class="sheet-title">{{creating ? '新增赛段' : '编辑赛段'}}</view>
     <view class="form-group"><view class="label">名称</view><input value="{{form.name}}" data-field="name" bindinput="onField" /></view>
+    <block wx:if="{{creating || showMode}}">
+      <check-box checked="{{form.grouped}}" disabled="{{!creating && !canChangeMode}}" label="分组赛段" bind:change="onMode" />
+      <view wx:if="{{form.grouped}}" class="text-xs text-gray mb-2">两组各走自己的路线，共用一个终点。{{!creating && !ep.grouped ? '原有环节将归入 A 组。' : ''}}{{!creating && selection && selection.picked && ep.status === 'pending' ? '调整模式或排名来源前，请先撤销全部选组。' : ''}}</view>
+      <view wx:elif="{{!creating && ep.grouped}}" class="text-xs text-gray mb-2">改回单一赛段后，将按 A 组、B 组的顺序合并路线。</view>
+    </block>
     <view class="form-group"><view class="label">本赛段补充{{label}}（{{unit}}/队）</view><input type="digit" value="{{form.budget}}" data-field="budget" bindinput="onField" /></view>
-    <block wx:if="{{!form.first}}">
+    <block wx:if="{{!creating && !form.first}}">
       <check-box checked="{{form.continuous}}" label="连续赛段：上一赛段签到后等待固定时间发车" data-field="continuous" bind:change="onCheck" />
       <view wx:if="{{form.continuous}}" class="form-group te-short"><view class="label">签到后等待（m）</view><input type="number" value="{{form.waitMin}}" data-field="waitMin" bindinput="onField" /></view>
     </block>
-    <block wx:if="{{form.first || !form.continuous}}">
+    <block wx:if="{{!creating && (form.first || !form.continuous)}}">
       <view class="te-label">自动开始时间（留空则不自动开始）</view>
       <dt-field value="{{form.startAt}}" clearable bind:change="onStartAt" />
       <block wx:if="{{!form.first}}">
@@ -55,29 +81,47 @@
         <view wx:if="{{form.inheritRank}}" class="form-group te-short"><view class="label">发车间隔（m）</view><input type="number" value="{{form.startGapMin}}" data-field="startGapMin" bindinput="onField" /></view>
       </block>
     </block>
-    <view class="form-group"><view class="label">赛段淘汰</view>
-      <picker range="{{eliminationModes}}" range-key="label" value="{{form.modeIndex}}" disabled="{{!editable}}" data-field="modeIndex" bindchange="onEliminationField"><view class="field">{{eliminationModes[form.modeIndex].label}}<icon-m name="expand_more" size="18" color="#444746" /></view></picker>
-    </view>
-    <view wx:if="{{eliminationModes[form.modeIndex].value === 'normal'}}" class="form-group"><view class="label">淘汰末尾队数</view>
-      <input type="number" value="{{form.eliminateCount}}" disabled="{{!editable}}" data-field="eliminateCount" bindinput="onEliminationField" />
-    </view>
-    <block wx:if="{{eliminationModes[form.modeIndex].value === 'group'}}">
-      <view class="form-group"><view class="label">分组依据（本赛段 DT）</view>
-        <picker range="{{form.dtOptions}}" range-key="name" value="{{form.dtIndex}}" disabled="{{!editable || form.dtOptions.length === 1}}" data-field="dtIndex" bindchange="onEliminationField"><view class="field">{{form.dtOptions[form.dtIndex].name}}<icon-m name="expand_more" size="18" color="#444746" /></view></picker>
+    <block wx:if="{{form.grouped}}">
+      <view class="form-group"><view class="label">第一天排名来源</view>
+        <picker range="{{form.sources}}" range-key="label" value="{{form.sourceIndex}}" disabled="{{!creating && !canChangeMode}}" data-field="sourceIndex" bindchange="onEliminationField"><view class="field">{{form.sources[form.sourceIndex].label}}<icon-m name="expand_more" size="18" color="#444746" /></view></picker>
       </view>
-      <view class="form-group"><view class="label">A 组（{{form.dtOptions[form.dtIndex].a}}）淘汰末尾队数</view>
-        <input type="number" value="{{form.eliminateACount}}" disabled="{{!editable}}" data-field="eliminateACount" bindinput="onEliminationField" />
+      <view class="te-groups">
+        <view class="form-group"><view class="label">A 组淘汰队数</view><input type="number" value="{{form.quotaA}}" disabled="{{!creating && !editable}}" data-field="quotaA" bindinput="onEliminationField" /></view>
+        <view class="form-group"><view class="label">B 组淘汰队数</view><input type="number" value="{{form.quotaB}}" disabled="{{!creating && !editable}}" data-field="quotaB" bindinput="onEliminationField" /></view>
       </view>
-      <view class="form-group"><view class="label">B 组（{{form.dtOptions[form.dtIndex].b}}）淘汰末尾队数</view>
-        <input type="number" value="{{form.eliminateBCount}}" disabled="{{!editable}}" data-field="eliminateBCount" bindinput="onEliminationField" />
-      </view>
-      <view class="text-xs text-gray mb-2">所有仍在比赛的队伍签到且分组明确后，各组独立排名。填 0 表示该组不淘汰；名额超过组内队数时，该组全部淘汰，多余名额不转给另一组。未选 DT 或记录为“回转”的队伍会阻止结算。</view>
+      <check-box checked="{{form.oddRule}}" disabled="{{!creating && !editable}}" label="奇数队时对末选队启用排名惩罚" bind:change="onOdd" />
+      <block wx:if="{{form.oddRule}}">
+        <view class="form-group"><view class="label">组内第几名及以后淘汰</view><input type="number" value="{{form.oddRank}}" disabled="{{!creating && !editable}}" data-field="oddRank" bindinput="onEliminationField" /></view>
+        <view class="text-xs text-gray mb-2">例如填 3，末选队在组内排第 3 名及以后时额外淘汰。与本组末位淘汰重合时只算一次。</view>
+      </block>
     </block>
-    <view class="text-xs text-gray mb-2">按签到时间加本赛段净罚时排序，签到或罚时变动后实时重算，结束赛段后锁定。{{editable ? '' : '赛段已开始，只有管理员可以修改。'}}</view>
-    <view class="te-label">状态（一般用「开始赛段 / 结束赛段」按钮切换，这里可手工修正）</view>
-    <picker range="{{statusLabels}}" value="{{form.statusIndex < 0 ? 0 : form.statusIndex}}" bindchange="pickStatus"><view class="field">{{statusLabels[form.statusIndex]}}<icon-m name="expand_more" size="18" color="#444746" /></view></picker>
+    <block wx:elif="{{!creating}}">
+      <view class="form-group"><view class="label">赛段淘汰</view>
+        <picker range="{{eliminationModes}}" range-key="label" value="{{form.modeIndex}}" disabled="{{!editable}}" data-field="modeIndex" bindchange="onEliminationField"><view class="field">{{eliminationModes[form.modeIndex].label}}<icon-m name="expand_more" size="18" color="#444746" /></view></picker>
+      </view>
+      <view wx:if="{{eliminationModes[form.modeIndex].value === 'normal'}}" class="form-group"><view class="label">淘汰末尾队数</view>
+        <input type="number" value="{{form.eliminateCount}}" disabled="{{!editable}}" data-field="eliminateCount" bindinput="onEliminationField" />
+      </view>
+      <block wx:if="{{eliminationModes[form.modeIndex].value === 'group'}}">
+        <view class="form-group"><view class="label">分组依据（本赛段 DT）</view>
+          <picker range="{{form.dtOptions}}" range-key="name" value="{{form.dtIndex}}" disabled="{{!editable || form.dtOptions.length === 1}}" data-field="dtIndex" bindchange="onEliminationField"><view class="field">{{form.dtOptions[form.dtIndex].name}}<icon-m name="expand_more" size="18" color="#444746" /></view></picker>
+        </view>
+        <view class="form-group"><view class="label">A 组（{{form.dtOptions[form.dtIndex].a}}）淘汰末尾队数</view>
+          <input type="number" value="{{form.eliminateACount}}" disabled="{{!editable}}" data-field="eliminateACount" bindinput="onEliminationField" />
+        </view>
+        <view class="form-group"><view class="label">B 组（{{form.dtOptions[form.dtIndex].b}}）淘汰末尾队数</view>
+          <input type="number" value="{{form.eliminateBCount}}" disabled="{{!editable}}" data-field="eliminateBCount" bindinput="onEliminationField" />
+        </view>
+        <view class="text-xs text-gray mb-2">所有仍在比赛的队伍签到且分组明确后，各组独立排名。填 0 表示该组不淘汰；名额超过组内队数时，该组全部淘汰，多余名额不转给另一组。未选 DT 或记录为“回转”的队伍会阻止结算。</view>
+      </block>
+    </block>
+    <view wx:if="{{!creating || form.grouped}}" class="text-xs text-gray mb-2">按签到时间加本赛段净罚时排序，签到或罚时变动后实时重算，结束赛段后锁定。{{creating || editable ? '' : '赛段已开始，只有管理员可以修改。'}}</view>
+    <block wx:if="{{!creating && !form.grouped && !ep.grouped}}">
+      <view class="te-label">状态（一般用「开始赛段 / 结束赛段」按钮切换，这里可手工修正）</view>
+      <picker range="{{statusLabels}}" value="{{form.statusIndex < 0 ? 0 : form.statusIndex}}" bindchange="pickStatus"><view class="field">{{statusLabels[form.statusIndex]}}<icon-m name="expand_more" size="18" color="#444746" /></view></picker>
+    </block>
     <view class="te-label">赛段说明（所有幕后可见）</view>
     <textarea class="te-notes" value="{{form.notes}}" maxlength="2000" data-field="notes" bindinput="onField" />
-    <view class="sheet-actions"><button class="btn btn-text" bindtap="closeEdit">取消</button><button class="btn" bindtap="saveEp">保存</button></view>
+    <view class="sheet-actions"><button class="btn btn-text" bindtap="closeEdit">取消</button><button class="btn" disabled="{{saving}}" bindtap="saveEp">保存</button></view>
   </view>
 </block>

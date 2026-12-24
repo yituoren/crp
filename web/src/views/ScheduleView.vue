@@ -39,7 +39,10 @@ function assignOf(userId: number) {
 function assignText(userId: number) {
   const a = assignOf(userId);
   if (!a) return '-';
-  if (a.role === 'follow') return a.team_name ?? '?';
+  if (a.role === 'follow') {
+    const group = a.team_id ? race.routeGroups.get(a.team_id) : null;
+    return (group ? `${group} 组 · ` : '') + (a.team_name ?? '?');
+  }
   if (a.role === 'live') return '全赛段（只读）';
   return a.leg_ids?.length ? '' : '?';
 }
@@ -102,7 +105,7 @@ async function copyPrev() {
             <td v-if="auth.isHost" class="c">
               <div class="flex" style="gap: 6px">
                 <MSelect v-model="r.role" sm style="width: 96px; flex: none" :options="[{ value: 'crew', label: '机动' }, { value: 'follow', label: '跟队' }, { value: 'station', label: '站点' }, { value: 'live', label: '直播员' }]" />
-                <MSelect v-if="r.role === 'follow'" v-model="r.teamId" sm style="width: 160px; max-width: 100%; flex: none" placeholder="选择队伍" :options="race.teams.map((t) => ({ value: t.id, label: `${t.label}${t.status !== 'alive' ? '（已淘汰）' : ''}` }))" />
+                <MSelect v-if="r.role === 'follow'" v-model="r.teamId" sm style="width: 160px; max-width: 100%; flex: none" placeholder="选择队伍" :options="race.teams.map((t) => ({ value: t.id, label: `${race.routeGroups.has(t.id) ? race.routeGroups.get(t.id) + ' 组 · ' : ''}${t.label}${t.status !== 'alive' ? '（已淘汰）' : ''}` }))" />
                 <MultiSelect v-else-if="r.role === 'station'" v-model="r.legIds" :options="legOptions" placeholder="选择环节（可多选）" style="width: 160px; max-width: 100%; flex: none" />
                 <span v-else class="text-xs text-gray" style="width: 160px; flex: none">{{ r.role === 'live' ? '全赛段只读' : '无需分配' }}</span>
               </div>

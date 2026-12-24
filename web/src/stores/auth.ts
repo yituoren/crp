@@ -47,6 +47,7 @@ export const useAuth = defineStore('auth', () => {
     const d = await api('/info');
     event.value = d.event;
     setMoneyMode(d.event?.currencyMode === 'coin' ? 'coin' : 'yuan');
+    return (d.event.webBundle ?? '/') !== import.meta.env.BASE_URL;
   }
   function leaveEvent() {
     setEventHash('');

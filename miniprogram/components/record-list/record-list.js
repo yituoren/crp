@@ -17,7 +17,7 @@ function extraOf(leg, team, p) {
   if (t === 'RB') { const m = race.memberOptions(team.id, p && p.roadblock_by); return { kind: 'roadblock', label: '路障完成人', labels: ['未选'].concat(m), values: [''].concat(m), value: (p && p.roadblock_by) || '' }; }
   if (t === 'FF') return { kind: 'ff', label: '快进结果', labels: ['未尝试', '成功', '失败'], values: ['', 'success', 'fail'], value: (p && p.ff_result) || '' };
   if (t === 'UT' || t === 'YD' || t === 'Union') {
-    const others = race.teams.filter((x) => x.id !== team.id);
+    const others = race.teams.filter((x) => x.id !== team.id && race.sameRoute(team.id, x.id));
     return { kind: 'target', label: t === 'Union' ? '合作队伍' : '施加对象', labels: [t === 'Union' ? '未选择' : '未使用'].concat(others.map((x) => x.label)), values: [''].concat(others.map((x) => String(x.id))), value: p && p.target_team_id ? String(p.target_team_id) : '' };
   }
   return null;
@@ -86,10 +86,10 @@ Component({
       let rows = [];
       if (teamId) {
         const team = race.teamById.get(teamId);
-        if (team) rows = ep.legs.map((l) => this.row(team, l, true));
+        if (team) rows = race.teamLegs(teamId, ep).map((l) => this.row(team, l, true));
       } else if (legId) {
         const leg = race.legById.get(legId);
-        if (leg) rows = race.teams.map((t) => this.row(t, leg, false));
+        if (leg && leg.episode_id === ep.id) rows = race.teamsForLeg(leg, ep).map((t) => this.row(t, leg, false));
       }
       // each second only a wait ending changes a row: skip the update when nothing differs
       const json = JSON.stringify(rows);

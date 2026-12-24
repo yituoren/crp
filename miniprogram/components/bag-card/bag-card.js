@@ -55,7 +55,7 @@ Component({
       const fields = [];
       names.forEach((n) => {
         if (this.needsTarget(n)) {
-          const teams = race.teams.filter((t) => t.status === 'alive' && t.id !== team.id && !this.taken(n, t.id));
+          const teams = race.teams.filter((t) => t.status === 'alive' && t.id !== team.id && race.sameRoute(team.id, t.id) && !this.taken(n, t.id));
           fields.push({ name: n, type: 'team', ids: teams.map((t) => t.id), labels: teams.map((t) => t.label), index: -1, steal: isSteal(n), stealLabels: [], stealValues: [], stealIndex: -1 });
         } else if (isTipItem(n)) fields.push({ name: n, type: 'tip', value: '' });
       });

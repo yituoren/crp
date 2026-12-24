@@ -37,7 +37,7 @@ function taken(name: string, teamId: number) {
   if (kind) return race.effects.some((e) => e.kind === kind && e.target_team_id === teamId && ['pending', 'queued', 'hit'].includes(e.status));
   return race.itemLog.some((l) => l.item_name === name && l.kind === 'use' && !l.reverted && !l.reverts_id && l.target_team_id === teamId && l.episode_id === race.currentEpisode?.id);
 }
-const targetOptionsFor = (name: string) => race.teams.filter((t) => t.status === 'alive' && t.id !== props.teamId && !taken(name, t.id)).map((t) => ({ value: String(t.id), label: t.label }));
+const targetOptionsFor = (name: string) => race.teams.filter((t) => t.status === 'alive' && t.id !== props.teamId && race.sameRoute(props.teamId, t.id) && !taken(name, t.id)).map((t) => ({ value: String(t.id), label: t.label }));
 // 盗窃: the card drawn offline from the target's bag ('-' = nothing taken)
 const isStealName = (name: string) => name.includes('盗窃');
 const stealItem = ref<Record<string, string>>({});

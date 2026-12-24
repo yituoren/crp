@@ -30,10 +30,14 @@ function fill() {
 async function saveAll() {
   try {
     await api('/info', { method: 'PUT', body: settings });
-    await auth.loadEvent(auth.event.hash);
+    const reload = await auth.loadEvent(auth.event.hash);
     if (settings.currencyMode === 'coin') {
       await api('/shop/items', { method: 'PUT', body: { items: shop.items.map((i) => ({ id: i.id || undefined, name: i.name.trim(), price: i.price, needsTarget: i.needsTarget })) } });
       await race.loadShopItems();
+    }
+    if (reload) {
+      window.location.reload();
+      return;
     }
     fill();
     await Promise.all([race.loadTeams(), race.loadEpisodes(), race.loadLedger(), race.loadUsers()]);

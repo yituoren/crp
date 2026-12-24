@@ -3,6 +3,7 @@ import path from 'node:path';
 import { Hono } from 'hono';
 import { all, get, run, tx, now, fromCents, UPLOAD_DIR } from '../db.js';
 import { hostOnly, adminOnly, isMember, joinEvent, loadEvent, roleIn, type Env, type EventRow } from '../auth.js';
+import { groupAccess } from '../groupedEpisodes.js';
 import { exportEvent, importEvent, parseEventFile } from '../eventTransfer.js';
 import { audit, body, str, int, intParam, bad, notFound, notify, notifyEventDeleted, money } from '../util.js';
 
@@ -61,7 +62,7 @@ eventListRoutes.post('/events', async (c) => {
     return newId;
   });
   const ev = loadEvent(hash)!;
-  audit(user, 'create', 'event', id, undefined, { hash, name, inviteCode, teamSize, currencyMode });
+  audit(user, 'create', 'event', id, undefined, { hash, name, teamSize, currencyMode });
   return c.json({ event: summary(ev, user) });
 });
 
@@ -103,6 +104,7 @@ export const eventInfoRoutes = new Hono<Env>();
 
 function info(ev: EventRow, user: { id: number; username: string; role: string }) {
   const role = roleIn(user, ev);
+  const allowed = groupAccess(ev.invite_code);
   return {
     id: ev.id,
     hash: ev.hash,
@@ -113,6 +115,8 @@ function info(ev: EventRow, user: { id: number; username: string; role: string }
     inviteCode: role === 'crew' ? undefined : ev.invite_code, // invite code is only shown to hosts
     ownerId: ev.owner_id ?? null,
     myRole: role,
+    groupedEpisodes: allowed || undefined,
+    webBundle: allowed && process.env.PRIVATE_UI_DIR ? '/_ui/' : undefined,
   };
 }
 
@@ -132,9 +136,13 @@ eventInfoRoutes.put('/info', hostOnly, async (c) => {
   if (b.teamSize !== undefined) { const n = int(b.teamSize, 0); if (n < 1 || n > 20) throw bad('每队人数必须是 1 到 20 的整数'); next.team_size = n; }
   if (b.rbGap !== undefined) { const n = int(b.rbGap, -1); if (n < 0 || n > 99) throw bad('路障次数差必须是 0 到 99 的整数'); next.rb_gap = n; }
   if (next.invite_code && get('SELECT 1 FROM events WHERE invite_code = ? AND id != ?', next.invite_code, ev.id)) throw bad('这个邀请码已被其他比赛使用');
+  if (ev.invite_code !== next.invite_code && !groupAccess(next.invite_code) &&
+      get('SELECT 1 FROM episodes WHERE event_id=? AND grouped=1', ev.id)) {
+    throw bad('本比赛已使用分组赛段，请先切回单一赛段再更改邀请码');
+  }
   run('UPDATE events SET name = ?, invite_code = ?, team_size = ?, currency_mode = ?, rb_gap = ? WHERE id = ?',
     next.name, next.invite_code, next.team_size, next.currency_mode, next.rb_gap, ev.id);
-  audit(c.get('user'), 'update', 'event', ev.id, { name: ev.name, team_size: ev.team_size, currency_mode: ev.currency_mode, rb_gap: ev.rb_gap }, next);
+  audit(c.get('user'), 'update', 'event', ev.id, { name: ev.name, team_size: ev.team_size, currency_mode: ev.currency_mode, rb_gap: ev.rb_gap }, { ...next, invite_code: undefined });
   notify('admin');
   return c.json({ event: info(loadEvent(ev.hash)!, c.get('user')) });
 });

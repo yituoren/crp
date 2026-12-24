@@ -38,7 +38,7 @@ Component({
       const ep = race.currentEpisode();
       if (!ep || race.statusIn(this.data.teamId, ep.id) !== 'alive') return null;
       let cur = null;
-      for (const l of ep.legs) { const p = race.progressOf(this.data.teamId, l.id); if (p && p.arrived_at && !p.completed_at) cur = l; }
+      for (const l of race.teamLegs(this.data.teamId, ep)) { const p = race.progressOf(this.data.teamId, l.id); if (p && p.arrived_at && !p.completed_at) cur = l; }
       return cur;
     },
     cardFor(t) { const tm = this.team(); return moneyMode() === 'coin' && (t === '单车' || t === '打车') ? ((tm && tm.inventory) || []).find((i) => i.name.includes(t)) || null : null; },
@@ -80,7 +80,7 @@ Component({
       const cutoffUsable = !race.episodePending() && !race.episodeFinished() && !race.teamLocked(teamId) && race.canRecord(teamId);
       const cutoffs = [];
       if (leg) {
-        ((ep && ep.legs) || []).forEach((l) => {
+        race.teamLegs(teamId, ep).forEach((l) => {
           const p = race.progressOf(teamId, l.id);
           if (!p || !p.arrived_at || p.completed_at || !l.cutoffs.length) return;
           l.cutoffs.forEach((cf, index) => {

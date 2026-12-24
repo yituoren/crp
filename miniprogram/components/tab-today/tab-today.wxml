@@ -7,7 +7,8 @@
 <!-- My assignment, no outer card. Follow = status line + record cards + cards; station = one section per leg, separated by rules -->
 <view class="my-work">
   <block wx:if="{{role === 'follow' && team}}">
-    <view class="my-head"><text class="badge badge-follow">跟队</text> 你本赛段跟随 <text class="strong">{{team.label}}</text>，当前余额 <text class="strong money">{{team.balance}}</text></view>
+    <view class="my-head"><text class="badge badge-follow">跟队</text> 你本赛段跟随 <text class="strong">{{team.label}}</text><text wx:if="{{team.group}}">（{{team.group}} 组）</text>，当前余额 <text class="strong money">{{team.balance}}</text></view>
+    <view wx:if="{{needsGroup}}" class="alert">{{myTurn ? '轮到本队选组。' : '本队尚未选组。'}}<text class="link" data-name="episodes" bindtap="go">{{myTurn ? '选择路线' : '查看选组顺序'}}</text></view>
     <current-leg team-id="{{team.id}}" flat bind:shop="openShop" />
     <record-list team-id="{{team.id}}" />
     <bag-card wx:if="{{isCoin}}" team-id="{{team.id}}" flat />

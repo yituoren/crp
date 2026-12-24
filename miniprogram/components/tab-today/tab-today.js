@@ -2,7 +2,7 @@
 // Follow: the team's balance, current leg, its records and penalties. Station: each leg it covers. Live: read-only links.
 const race = require('../../utils/race');
 const auth = require('../../utils/auth');
-const { legName, stockText } = require('../../utils/types');
+const { routeLegName, stockText } = require('../../utils/types');
 const { fmtMoney, moneyUnit, moneyMode } = require('../../utils/money');
 
 Component({
@@ -18,10 +18,10 @@ Component({
       if (!ep) return;
       const my = race.myAssignment();
       const t = my && my.team_id ? race.teamById.get(my.team_id) : null;
-      const team = t ? { id: t.id, label: t.label, balance: `${fmtMoney(t.currency)} ${moneyUnit()}` } : null;
+      const team = t ? { id: t.id, label: t.label, group: race.routeGroup(t.id, ep), balance: `${fmtMoney(t.currency)} ${moneyUnit()}` } : null;
       // a station may cover several legs: in leg order
       const legs = my && my.role === 'station' ? ep.legs.filter((l) => (my.leg_ids || []).includes(l.id)).map((l) => ({
-        id: l.id, type: l.type, name: legName(l), address: l.address, mapUrl: l.map_url,
+        id: l.id, type: l.type, name: routeLegName(l), address: l.address, mapUrl: l.map_url,
         detailUrl: `/pages/leg/leg?episodeId=${ep.id}&legId=${l.id}`,
         open: l.open_time || l.close_time ? `${l.open_time || '-'} ~ ${l.close_time || '-'}` : '',
         shop: moneyMode() === 'coin' && l.shop.length ? l.shop.map((s) => `${s.name} ${stockText(s)}`).join('；') : '',
@@ -29,6 +29,8 @@ Component({
       })) : [];
       this.setData({
         role: my ? my.role : '', team, legs, epCode: ep.code, isHost: auth.isHost, isCoin: moneyMode() === 'coin',
+        needsGroup: !!(team && ep.grouped && !team.group && ep.status === 'pending'),
+        myTurn: !!(team && ep.group_selection && ep.group_selection.next_team_id === team.id),
         legNames: legs.map((l) => l.name).join('、'),
         pending: race.episodePending(), finished: race.episodeFinished(), hint: this.hint(ep, t),
       });

@@ -34,8 +34,12 @@ Page({
     setEventHash(this.hash);
     setUnauthorizedHandler(() => wx.reLaunch({ url: '/pages/login/login' }));
     this.off = race.subscribe(() => this.render());
-    this.onInvalidate = (m) => { if (race.loaded) race.invalidate(m.scope, m.episodeId).catch(() => {}); };
-    this.onReconnect = () => { if (race.loaded) race.loadAll().catch(() => {}); };
+    this.onInvalidate = (m) => {
+      if (!race.loaded) return;
+      if (m.scope === 'admin') this.refreshEvent().catch(() => {});
+      race.invalidate(m.scope, m.episodeId).catch(() => {});
+    };
+    this.onReconnect = () => { if (race.loaded) Promise.all([this.refreshEvent(), race.loadAll()]).catch(() => {}); };
     realtime.on('invalidate', this.onInvalidate);
     realtime.on('connect', this.onReconnect);
     // the event was deleted by a host: leave it (unless this page is deleting it itself)
@@ -100,6 +104,13 @@ Page({
   noop() {},
   toggleLive() { this.setData({ live: !this.data.live, drawer: false }); },
   /** Settings saved in the backstage: the bar's name, the money mode and the role follow */
+  async refreshEvent() {
+    const { event } = await api('/info');
+    if (event.hash !== this.hash || auth.event.hash !== this.hash) return;
+    const changed = !!event.groupedEpisodes !== !!auth.event.groupedEpisodes;
+    this.onEventSaved({ detail: { event } });
+    if (changed) await race.loadEpisodes();
+  },
   onEventSaved(e) {
     const ev = e.detail.event;
     getApp().globalData.event = ev;

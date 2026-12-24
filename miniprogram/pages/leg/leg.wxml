@@ -16,6 +16,10 @@
 
       <view class="lg-sec">
         <view class="lg-sec-title">基本信息</view>
+        <block wx:if="{{showRoute}}">
+          <view class="lg-label">所属路线</view>
+          <picker range="{{routeLabels}}" value="{{routeIndex}}" disabled="{{!canMoveRoute}}" bindchange="pickRoute"><view class="field">{{routeLabels[routeIndex]}}<icon-m name="expand_more" size="18" color="#444746" /></view></picker>
+        </block>
         <view class="lg-label">类型</view>
         <view wx:if="{{fixed}}" class="field ph">{{fixedLabel}}</view>
         <picker wx:else range="{{typeLabels}}" value="{{typeIndex < 0 ? 0 : typeIndex}}" disabled="{{!editable}}" bindchange="pickType"><view class="field {{editable ? '' : 'ph'}}">{{typeLabels[typeIndex]}}<icon-m name="expand_more" size="18" color="#444746" /></view></picker>
@@ -28,7 +32,7 @@
           <check-box checked="{{form.can_eliminate}}" disabled="{{!editable}}" label="本环节突然死亡，淘汰" bind:change="onElim" />
           <input class="lg-count" type="number" value="{{form.eliminate_count}}" disabled="{{!form.can_eliminate || !editable}}" data-field="eliminate_count" bindinput="onField" /><text>队</text>
         </view>
-        <view class="text-xs text-gray">所有队伍到达本环节后，按开始时间加本赛段前面环节的净罚时排序，最后到的几队淘汰。赛段末尾按签到的淘汰在「编辑赛段」里设置。</view>
+        <view class="text-xs text-gray">{{showRoute ? '本组' : '所有'}}队伍到达本环节后，按开始时间加本赛段前面环节的净罚时排序，最后到的几队淘汰。赛段末尾按签到的淘汰在「编辑赛段」里设置。</view>
       </view>
 
       <view class="lg-sec">

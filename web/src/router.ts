@@ -37,6 +37,11 @@ export const router = createRouter({
 });
 
 router.beforeEach(async (to) => {
+  // Return to the standard bundle when leaving an event-specific client, including on logout.
+  if (import.meta.env.BASE_URL !== '/' && !to.params.hash) {
+    window.location.assign(to.fullPath);
+    return false;
+  }
   const auth = useAuth();
   if (!auth.ready) await auth.fetchMe();
   if (to.meta.public) return auth.user ? '/' : true;

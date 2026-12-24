@@ -42,7 +42,9 @@ Component({
       try {
         const all = await Promise.all(eps.map((e) => api(`/dashboard/${e.id}`)));
         // later episodes win for teams that have started there; with two episodes each row names its episode
-        const tag = (d) => d.teams.map((t) => Object.assign({}, t, { epCode: all.length > 1 ? d.episode.code : '' }));
+        const tag = (d) => d.teams.map((t) => Object.assign({}, t, {
+          epCode: [all.length > 1 ? d.episode.code : '', t.route_group ? `${t.route_group} 组` : ''].filter(Boolean).join(' · '),
+        }));
         let teams = tag(all[0]);
         all.slice(1).forEach((d) => {
           const later = new Map(tag(d).map((t) => [t.id, t]));

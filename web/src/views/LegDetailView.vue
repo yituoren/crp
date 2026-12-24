@@ -5,7 +5,7 @@ import { api } from '@/api';
 import { useRace } from '@/stores/race';
 import { useUi } from '@/stores/ui';
 import { fmtDateTime } from '@/utils/time';
-import { LEG_TYPES, LEG_TYPE_LABEL, legTypeLabel, type LegType, legName, isDestinationLeg, stockText } from '@/types';
+import { LEG_TYPES, LEG_TYPE_LABEL, legTypeLabel, type LegType, type RouteGroup, legName, isDestinationLeg, stockText } from '@/types';
 import { fmtDurMs } from '@/utils/time';
 import { moneyMode, fmtMoney, moneyUnit } from '@/utils/money';
 import { reactive } from 'vue';
@@ -28,7 +28,7 @@ const auth = useAuth();
 // ---- Host / admin: inline editing ----
 const isFixed = computed(() => leg.value?.type === 'SL' || leg.value?.type === 'PS');
 const selectableTypes = LEG_TYPES.filter((t) => t !== 'SL' && t !== 'PS');
-const form = reactive({ type: 'TI' as LegType, name: '', description: '', address: '', map_url: '', clue_text: '', judge_criteria: '', open_time: '', close_time: '', detour_a: '', detour_b: '', dt_group_duel: false, duel_wait_min: '' as number | '', can_eliminate: false, eliminate_count: '' as number | '' });
+const form = reactive({ route_group: null as RouteGroup | null, type: 'TI' as LegType, name: '', description: '', address: '', map_url: '', clue_text: '', judge_criteria: '', open_time: '', close_time: '', detour_a: '', detour_b: '', dt_group_duel: false, duel_wait_min: '' as number | '', can_eliminate: false, eliminate_count: '' as number | '' });
 // Cutoff list: name, start, interval (minutes), cost in coin mode; saved as a whole with the leg
 const cutoffEditable = computed(() => auth.isAdmin || (auth.isHost && !!ep.value && ep.value.status !== 'finished'));
 let savedCutoffs = '';
@@ -54,7 +54,7 @@ function fillForm() {
   filling = true;
   savedGroupDuel = !!l.dt_group_duel;
   savedDuelWait = l.duel_wait_min ?? null;
-  Object.assign(form, { type: l.type, name: l.name, description: l.description, address: l.address, map_url: l.map_url, clue_text: l.clue_text, judge_criteria: l.judge_criteria ?? '', open_time: l.open_time, close_time: l.close_time, detour_a: l.detour_a, detour_b: l.detour_b, dt_group_duel: savedGroupDuel, duel_wait_min: savedDuelWait ?? '', can_eliminate: !!l.can_eliminate, eliminate_count: l.eliminate_count || '' });
+  Object.assign(form, { route_group: l.route_group ?? null, type: l.type, name: l.name, description: l.description, address: l.address, map_url: l.map_url, clue_text: l.clue_text, judge_criteria: l.judge_criteria ?? '', open_time: l.open_time, close_time: l.close_time, detour_a: l.detour_a, detour_b: l.detour_b, dt_group_duel: savedGroupDuel, duel_wait_min: savedDuelWait ?? '', can_eliminate: !!l.can_eliminate, eliminate_count: l.eliminate_count || '' });
   cutoffs.value = (l.cutoffs ?? []).map((c) => ({ id: c.id, name: c.name, start: c.start_min, interval: c.interval_min, cost: c.cost ? String(c.cost) : '' }));
   savedCutoffs = JSON.stringify(cutoffs.value);
   shop.value = (l.shop ?? []).map((s) => ({ itemId: s.item_id, quantity: s.quantity ?? '' }));
@@ -71,8 +71,9 @@ async function saveLeg() {
   if (!leg.value) return;
   if (form.can_eliminate && !(Number(form.eliminate_count) >= 1)) { ui.toast('勾选了可淘汰，请填写淘汰队数', 'error'); return; }
   const mins = (m: number) => Math.max(0, Math.round(Number(m) || 0));
-  const { dt_group_duel, duel_wait_min, ...fields } = form;
-  const body: typeof fields & { dt_group_duel?: boolean; duel_wait_min?: number | null } = { ...fields };
+  const { route_group, dt_group_duel, duel_wait_min, ...fields } = form;
+  const body: typeof fields & { route_group?: RouteGroup; dt_group_duel?: boolean; duel_wait_min?: number | null } = { ...fields };
+  if (ep.value?.grouped && route_group && route_group !== leg.value.route_group) body.route_group = route_group;
   if (form.type === 'DT' && race.structureEditable && dt_group_duel !== savedGroupDuel) body.dt_group_duel = dt_group_duel;
   if (race.structureEditable && (form.type === 'FO' || (form.type === 'DT' && dt_group_duel))) {
     const wait = duel_wait_min === '' ? null : Number(duel_wait_min);
@@ -136,6 +137,10 @@ const fmtSize = (n: number) => (n > 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1
         <div class="edit-col">
           <div class="edit-section">
             <div class="edit-section-title">基本信息</div>
+            <div v-if="ep.grouped && !isFixed" class="form-group">
+              <label>所属路线</label>
+              <MSelect v-model="form.route_group" outlined :disabled="ep.status !== 'pending'" :options="[{ value: 'A', label: 'A 组' }, { value: 'B', label: 'B 组' }]" />
+            </div>
             <div class="field-row">
               <div class="form-group"><label>类型</label>
                 <MSelect v-if="isFixed" :model-value="form.type" disabled :options="[{ value: form.type, label: `${legTypeLabel(form.type, race.isLastEpisode(episodeId))}（固定）`, tag: form.type }]" />
@@ -147,7 +152,7 @@ const fmtSize = (n: number) => (n > 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1
           <div v-if="form.type !== 'SQ'" class="edit-section">
             <div class="edit-section-title">突然死亡</div>
             <label class="check-row elim-row"><input v-model="form.can_eliminate" type="checkbox" :disabled="!race.structureEditable" /> 本环节突然死亡，淘汰<input v-model.number="form.eliminate_count" type="number" min="1" step="1" inputmode="numeric" class="elim-count" :disabled="!form.can_eliminate || !race.structureEditable" @click.prevent.stop /><span>队</span></label>
-            <div class="text-xs text-gray">所有队伍到达本环节后，按开始时间加本赛段前面环节的净罚时排序，最后到的几队淘汰。赛段末尾按签到的淘汰在「编辑赛段」里设置。</div>
+            <div class="text-xs text-gray">{{ leg.route_group ? '本组' : '所有' }}队伍到达本环节后，按开始时间加本赛段前面环节的净罚时排序，最后到的几队淘汰。赛段末尾按签到的淘汰在「编辑赛段」里设置。</div>
           </div>
           <div class="edit-section">
             <div class="edit-section-head"><span class="edit-section-title">熔断</span><button v-if="cutoffEditable" class="btn btn-text btn-sm" @click="addCutoff"><Icon name="add" size="16" />添加熔断</button></div>

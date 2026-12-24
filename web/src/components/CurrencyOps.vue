@@ -23,15 +23,21 @@ const stationOnly = computed(() => race.currencyLegIds !== null); // station: mu
 watch(() => props.teamId, (v) => { form.teamId = v ?? ''; });
 
 // eliminated / withdrawn teams stay in the list but only admins may operate on them (canAdjustCurrencyFor covers this)
-const teamOptions = computed(() => race.teams.filter((t) => race.canAdjustCurrencyFor(t.id)).map((t) => ({ value: t.id, label: t.status === 'alive' ? t.label : `${t.label}（${t.status === 'withdrawn' ? '已退赛' : '已淘汰'}）` })));
+const teamOptions = computed(() => race.teamsForLeg(props.legId).filter((t) => race.canAdjustCurrencyFor(t.id)).map((t) => ({ value: t.id, label: t.status === 'alive' ? t.label : `${t.label}（${t.status === 'withdrawn' ? '已退赛' : '已淘汰'}）` })));
 const team = computed(() => (form.teamId === '' ? null : race.teamById.get(Number(form.teamId)) ?? null));
-const legs = computed(() => ep.value?.legs ?? []);
+watch(teamOptions, (options) => {
+  if (!props.teamId && !options.some(t => t.value === form.teamId)) form.teamId = '';
+});
+const legs = computed(() => form.teamId ? race.teamLegs(form.teamId) : ep.value?.legs ?? []);
 const legOptions = computed(() => {
   let list = form.kind === 'shop' ? legs.value.filter((l) => l.shop_open) : legs.value;
   if (race.currencyLegIds) list = list.filter((l) => race.currencyLegIds!.includes(l.id));
   const opts = list.map((l) => ({ value: l.id, label: legName(l), tag: l.type }));
   // "other" is hosts only; purchases need a concrete leg
   return form.kind !== 'shop' && auth.isHost ? [...opts, { value: 0, label: '其他' }] : opts;
+});
+watch(legOptions, (options) => {
+  if (!props.legId && form.legId && !options.some(l => l.value === form.legId)) form.legId = '';
 });
 const kindOptions = computed(() => [
   { value: 'other', label: '其他（非熔断）' },

@@ -45,7 +45,7 @@ assignmentRoutes.put('/episodes/:id/assignments', hostOnly, async (c) => {
       if (!userId) continue;
       if (it.role === 'follow') {
         const teamId = int(it.teamId);
-        if (!teamId) throw bad('跟队必须选择队伍');
+        if (!teamId || !get('SELECT 1 FROM teams WHERE id=? AND event_id=?', teamId, c.get('event').id)) throw bad('跟队必须选择本场比赛的队伍');
         run(
           `INSERT INTO assignments(episode_id, user_id, role, team_id, leg_id, leg_ids) VALUES (?,?,?,?,NULL,NULL)
            ON CONFLICT(episode_id, user_id) DO UPDATE SET role = excluded.role, team_id = excluded.team_id, leg_id = NULL, leg_ids = NULL`,
@@ -81,6 +81,8 @@ assignmentRoutes.put('/episodes/:id/assignments', hostOnly, async (c) => {
 assignmentRoutes.post('/episodes/:id/assignments/copy-from/:from', hostOnly, (c) => {
   const to = intParam(c, 'id');
   const from = intParam(c, 'from');
+  episodeInEvent(c, to);
+  episodeInEvent(c, from);
   const rows = all('SELECT user_id, role, team_id, leg_id FROM assignments WHERE episode_id = ?', from);
   tx(() => {
     run('DELETE FROM assignments WHERE episode_id = ?', to);

@@ -8,6 +8,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { all, get, run, tx, now, UPLOAD_DIR } from './db.js';
 import { joinEvent, type AuthUser } from './auth.js';
+import { groupAccess, precedingRankSource, validateRouteStructure } from './groupedEpisodes.js';
 import { HttpError } from './util.js';
 
 export const EVENT_FILE_FORMAT = 'crp-event-v1';
@@ -48,6 +49,7 @@ function selectEventTables(eventId: number): Record<string, Row[]> {
     leg_shop_items: all(`SELECT * FROM leg_shop_items WHERE leg_id IN (${lg}) ORDER BY id`, eventId),
     attachments: all(`SELECT * FROM attachments WHERE wx_pending = 0 AND leg_id IN (${lg}) ORDER BY id`, eventId),
     teams: all('SELECT * FROM teams WHERE event_id = ? ORDER BY id', eventId),
+    episode_groups: all(`SELECT * FROM episode_groups WHERE episode_id IN (${ep}) ORDER BY episode_id,pick_order`, eventId),
     assignments: all(`SELECT * FROM assignments WHERE episode_id IN (${ep}) ORDER BY id`, eventId),
     progress: all(`SELECT * FROM progress WHERE episode_id IN (${ep}) ORDER BY id`, eventId),
     duel_waits: all(`SELECT * FROM duel_waits WHERE episode_id IN (${ep}) ORDER BY leg_id, group_key`, eventId),
@@ -68,6 +70,15 @@ export function exportEvent(eventId: number): Buffer {
   const event = get<Row>('SELECT * FROM events WHERE id = ?', eventId);
   if (!event) throw new HttpError(404, '比赛不存在');
   const tables = selectEventTables(eventId);
+  if (!groupAccess(event.invite_code)) {
+    delete tables.episode_groups;
+    for (const ep of tables.episodes) {
+      delete ep.grouped;
+      delete ep.group_rank_episode_id;
+      delete ep.odd_eliminate_rank;
+    }
+    for (const leg of tables.legs) delete leg.route_group;
+  }
   const userIds = new Set<number>();
   if (event.owner_id) userIds.add(event.owner_id);
   for (const [t, cols] of Object.entries(USER_COLS)) for (const r of tables[t]) for (const c of cols) if (r[c]) userIds.add(r[c]);
@@ -122,6 +133,9 @@ export function importEvent(d: Dump, me: AuthUser): { id: number; hash: string; 
   let invite = String(d.event.invite_code ?? '');
   while (!invite || get('SELECT 1 FROM events WHERE invite_code = ?', invite)) invite = randomCode();
 
+  const hasGroups = t('episodes').some(ep => ep.grouped || ep.group_rank_episode_id != null || ep.odd_eliminate_rank != null)
+    || t('legs').some(l => l.route_group != null) || t('episode_groups').length > 0;
+  if (hasGroups && !groupAccess(invite)) throw bad('此文件包含当前比赛不可用的赛段设置，请检查邀请码是否可用');
   const newFiles: { path: string; data: string }[] = [];
   const result = tx(() => {
     const ev = d.event;
@@ -157,6 +171,19 @@ export function importEvent(d: Dump, me: AuthUser): { id: number; hash: string; 
     copy('episodes', (r) => ({ ...r, event_id: evId, start_at: r.status === 'pending' && r.start_at && r.start_at <= nowIso ? null : r.start_at }));
     copy('legs', (r) => ({ ...r, episode_id: ref('episodes', r.episode_id) }));
     relink('episodes', 'eliminate_dt_leg_id', 'legs');
+    relink('episodes', 'group_rank_episode_id', 'episodes');
+    if (hasGroups) {
+      for (const ep of all('SELECT * FROM episodes WHERE event_id=?', evId)) {
+        if (ep.grouped) {
+          if (!ep.group_rank_episode_id || !precedingRankSource(evId, ep.id, ep.sort, ep.group_rank_episode_id)
+              || ep.eliminate_dt_leg_id || ep.eliminate_count
+              || ![ep.eliminate_a_count, ep.eliminate_b_count].every(n => Number.isSafeInteger(n) && n >= 0)
+              || (ep.odd_eliminate_rank != null && !Number.isSafeInteger(ep.odd_eliminate_rank))) throw bad('分组赛段排名来源或淘汰设置无效');
+          validateRouteStructure(ep.id);
+        } else if (ep.group_rank_episode_id != null || ep.odd_eliminate_rank != null ||
+          get('SELECT 1 FROM legs WHERE episode_id=? AND route_group IS NOT NULL', ep.id)) throw bad('单一赛段不能包含分组路线');
+      }
+    }
     copy('leg_cutoffs', (r) => ({ ...r, leg_id: ref('legs', r.leg_id) }));
     copy('leg_tips', (r) => ({ ...r, leg_id: ref('legs', r.leg_id) }));
     copy('leg_shop_items', (r) => { const leg = ref('legs', r.leg_id), item = ref('shop_items', r.shop_item_id); return leg && item ? { ...r, leg_id: leg, shop_item_id: item } : null; });
@@ -177,6 +204,13 @@ export function importEvent(d: Dump, me: AuthUser): { id: number; hash: string; 
       return { ...r, leg_id: leg, path: stored, uploaded_by: mapUser(r.uploaded_by) };
     });
     copy('teams', (r) => ({ ...r, event_id: evId, eliminated_leg_id: ref('legs', r.eliminated_leg_id), locked_from_leg_id: ref('legs', r.locked_from_leg_id) }));
+    for (const pick of t('episode_groups')) {
+      const id = ref('episodes', pick.episode_id);
+      const team = ref('teams', pick.team_id);
+      if (!team || !get('SELECT 1 FROM episodes WHERE id=? AND grouped=1', id)) throw bad('选组记录与赛段或队伍不匹配');
+      run('INSERT INTO episode_groups(episode_id,team_id,route_group,pick_order,is_odd) VALUES (?,?,?,?,?)',
+        id, team, pick.route_group, pick.pick_order, pick.is_odd);
+    }
     copy('dt_duels', (r) => ({
       ...r, episode_id: ref('episodes', r.episode_id), leg_id: ref('legs', r.leg_id),
       team_a_id: ref('teams', r.team_a_id), team_b_id: ref('teams', r.team_b_id), winner_team_id: ref('teams', r.winner_team_id),
@@ -189,6 +223,13 @@ export function importEvent(d: Dump, me: AuthUser): { id: number; hash: string; 
       return { ...r, episode_id: ref('episodes', r.episode_id), user_id: user, team_id: ref('teams', r.team_id), leg_id: ref('legs', r.leg_id), leg_ids: legIds };
     });
     copy('progress', (r) => ({ ...r, episode_id: ref('episodes', r.episode_id), team_id: ref('teams', r.team_id), leg_id: ref('legs', r.leg_id), target_team_id: ref('teams', r.target_team_id), tip_id: ref('leg_tips', r.tip_id), recorded_by: mapUser(r.recorded_by) }));
+    if (hasGroups && get(`SELECT 1 FROM progress p JOIN episodes e ON e.id=p.episode_id
+        JOIN legs l ON l.id=p.leg_id
+        LEFT JOIN episode_groups g ON g.episode_id=e.id AND g.team_id=p.team_id
+        WHERE e.event_id=? AND (l.episode_id!=e.id OR
+          (e.grouped=1 AND (g.team_id IS NULL OR (l.type!='PS' AND g.route_group!=l.route_group)))) LIMIT 1`, evId)) {
+      throw bad('比赛进度与所选路线不匹配');
+    }
     // leg_id 0 means "other" and stays 0
     copy('penalties', (r) => ({ ...r, episode_id: ref('episodes', r.episode_id), team_id: ref('teams', r.team_id), leg_id: r.leg_id ? ref('legs', r.leg_id) : r.leg_id, applied_by: mapUser(r.applied_by), reverts_id: null }));
     copy('pitstop_results', (r) => ({ ...r, episode_id: ref('episodes', r.episode_id), team_id: ref('teams', r.team_id) }));

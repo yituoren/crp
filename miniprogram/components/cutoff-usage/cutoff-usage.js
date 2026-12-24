@@ -25,7 +25,7 @@ Component({
     render(tickOnly) {
       const leg = race.legById.get(this.data.legId);
       if (!leg || !leg.cutoffs.length) { if (this.data.show) this.setData({ show: false }); return; }
-      const rows = race.teams.map((t) => ({
+      const rows = race.teamsForLeg(leg).map((t) => ({
         id: t.id, label: t.label,
         cells: leg.cutoffs.map((cf) => {
           const used = race.cutoffUseCount(t.id, cf.id);

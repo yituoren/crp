@@ -6,7 +6,7 @@
 const { api } = require('../../utils/api');
 const race = require('../../utils/race');
 const auth = require('../../utils/auth');
-const { legName, stockText } = require('../../utils/types');
+const { routeLegName, stockText } = require('../../utils/types');
 const { fmtMoney, parseMoney, moneyUnit, moneyLabel, moneyMode } = require('../../utils/money');
 const { confirm, toast } = require('../../utils/dialogs');
 
@@ -26,22 +26,31 @@ Component({
     team() { const id = this.data.teamId || (this.teams && this.teams[this.data.teamIndex] || {}).id; return id ? race.teamById.get(id) : null; },
     render() {
       const ep = race.currentEpisode(); if (!ep) return;
-      const { teamId, legId, kind } = this.data;
+      const { teamId, legId, kind, teamIndex, legIndex } = this.data;
       const isCoin = moneyMode() === 'coin';
       // eliminated / withdrawn teams stay in the list; only admins may operate on them (canAdjustCurrencyFor covers this)
-      this.teams = race.teams.filter((t) => race.canAdjustCurrencyFor(t.id));
+      const teams = race.operationTeams(legId).filter((t) => race.canAdjustCurrencyFor(t.id));
+      // Realtime changes to route membership must never silently retarget an operation.
+      const previousTeam = this.teams && this.teams[teamIndex];
+      if (!teamId && previousTeam && previousTeam.id !== (teams[teamIndex] || {}).id) {
+        this.setData({ teamIndex: -1, legIndex: -1, itemIndex: -1 });
+      }
+      this.teams = teams;
+      const team = this.team();
+      const routeLegs = team ? race.teamLegs(team.id, ep) : ep.legs;
       const kinds = [{ value: 'other', label: '其他（非熔断）' }];
       if (isCoin && ep.legs.some((l) => l.shop.length)) kinds.push({ value: 'shop', label: '商店购买' });
       this.kinds = kinds;
-      let legs = kind === 'shop' ? ep.legs.filter((l) => l.shop_open) : ep.legs;
+      let legs = kind === 'shop' ? routeLegs.filter((l) => l.shop_open) : routeLegs;
       const allowed = race.currencyLegIds();
       if (allowed) legs = legs.filter((l) => allowed.includes(l.id));
-      this.legs = legs.map((l) => ({ id: l.id, label: `${l.type} · ${legName(l)}` }));
+      const previousLeg = this.legs && this.legs[legIndex];
+      this.legs = legs.map((l) => ({ id: l.id, label: `${l.type} · ${routeLegName(l)}` }));
       // "other" is hosts only; purchases need a concrete leg
       if (kind !== 'shop' && auth.isHost) this.legs.push({ id: 0, label: '其他' });
+      if (!legId && previousLeg && previousLeg.id !== (this.legs[legIndex] || {}).id) this.setData({ legIndex: -1, itemIndex: -1 });
       const pickedLeg = legId || (this.legs[this.data.legIndex] || {}).id;
       this.stock = kind === 'shop' && pickedLeg ? ((race.legById.get(pickedLeg) || {}).shop || []) : [];
-      const team = this.team();
       const canOperate = !race.episodePending() && (team ? race.canAdjustCurrencyFor(team.id) : race.canAdjustCurrency());
       let state = 'form';
       let lockText = '';
@@ -60,7 +69,13 @@ Component({
         price: item ? fmtMoney(item.price) : '', canAdd: kind === 'other', canDeduct: kind !== 'shop' || !!item,
       });
     },
-    pickTeam(e) { this.setData({ teamIndex: Number(e.detail.value) }); this.render(); },
+    pickTeam(e) {
+      const index = Number(e.detail.value);
+      const old = this.team(), next = this.teams[index];
+      const reset = (race.currentEpisode() || {}).grouped && (!old || !next || !race.sameRoute(old.id, next.id));
+      this.setData(reset ? { teamIndex: index, legIndex: -1, itemIndex: -1 } : { teamIndex: index });
+      this.render();
+    },
     pickKind(e) { const i = Number(e.detail.value); this.setData({ kindIndex: i, kind: this.kinds[i].value, legIndex: -1, itemIndex: -1, amount: '', reason: '' }); this.render(); },
     pickLeg(e) { this.setData({ legIndex: Number(e.detail.value), itemIndex: -1 }); this.render(); },
     pickItem(e) {

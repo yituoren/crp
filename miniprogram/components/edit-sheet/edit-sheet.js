@@ -14,7 +14,7 @@ Component({
     open({ leg, team, progress }) {
       const p = progress || {};
       this.leg = leg; this.team = team; this.saved = p;
-      const targets = race.teams.filter((x) => x.id !== team.id);
+      const targets = race.teams.filter((x) => x.id !== team.id && race.sameRoute(team.id, x.id));
       this.targets = targets;
       const managed = requiresDuelResult(leg, p);
       this.setData({

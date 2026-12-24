@@ -3,6 +3,7 @@ import { get } from './db.js';
 import { branchLegOf, chainAfterComplete, chainedStart, taskStartMs, unchainAfterUndo, upsertProgress } from './progressCore.js';
 import { twistAfterComplete } from './twist.js';
 import { bad } from './util.js';
+import { nextTeamLeg } from './teamRoute.js';
 
 export function usesDuelQueue(leg: { type: string; dt_group_duel?: number; duel_wait_min?: number | null }) {
   return leg.duel_wait_min != null && (leg.type === 'FO' || (leg.type === 'DT' && !!leg.dt_group_duel));
@@ -34,7 +35,7 @@ export function undoDuelCompletion(episodeId: number, teamId: number, legId: num
   const leg = get('SELECT sort,type FROM legs WHERE id=? AND episode_id=?', legId, episodeId)!;
   const p = get('SELECT * FROM progress WHERE episode_id=? AND team_id=? AND leg_id=?', episodeId, teamId, legId);
   if (!p || p.completed_at !== at) throw bad('该队完成记录已变动，请先核对');
-  const next = get("SELECT id,sort FROM legs WHERE episode_id=? AND sort>? AND type!='SQ' ORDER BY sort,id LIMIT 1", episodeId, leg.sort);
+  const next = nextTeamLeg(episodeId, teamId, leg.sort);
   const nextStart = next ? chainedStart(episodeId, teamId, next.id, at, false) : null;
   const later = get(`SELECT 1 FROM progress p JOIN legs l ON l.id=p.leg_id
     WHERE p.episode_id=? AND p.team_id=? AND l.sort>? AND

@@ -1,12 +1,14 @@
 import { all, get, run, tx } from './db.js';
 import { audit, notify } from './util.js';
 import type { AuthUser } from './auth.js';
+import { groupStartBlock, type GroupEpisode } from './groupedEpisodes.js';
+import { teamLegs } from './teamRoute.js';
 import { teamLabelMap } from './routes/teams.js';
 import { emptyProgress, finalRanking, upsertProgress, pitstopNet } from './progressCore.js';
 
 export const SYSTEM_USER: AuthUser = { id: 0, username: 'system', displayName: '系统', role: 'admin' };
 
-export type EpisodeRow = { id: number; event_id: number; code: string; sort: number; status: string; budget: number; started_at: string | null; start_at: string | null; depart_base: string | null; inherit_rank: number; start_gap_min: number; continuous_wait_min: number | null };
+export type EpisodeRow = GroupEpisode & { code: string; budget: number; started_at: string | null; start_at: string | null; depart_base: string | null; inherit_rank: number; start_gap_min: number; continuous_wait_min: number | null };
 
 export const isContinuous = (ep: EpisodeRow) => ep.continuous_wait_min !== null && ep.continuous_wait_min !== undefined;
 
@@ -39,6 +41,8 @@ export function startEpisodeNow(ep: EpisodeRow, user: AuthUser, t: string): stri
 
 /** The one start rule for every episode (manual, scheduled or continuous): it may start once the previous episode has started; episodes may overlap */
 export function startBlockedReason(ep: EpisodeRow): string | null {
+  const blocked = groupStartBlock(ep);
+  if (blocked) return blocked;
   const prev = previousEpisode(ep);
   return prev && prev.status === 'pending' ? `${prev.code} 还没有开始，不能开始 ${ep.code}` : null;
 }
@@ -55,6 +59,7 @@ export function previousEpisode(ep: EpisodeRow) {
  *  - Otherwise every team departs at the base time
  */
 export function departurePlan(ep: EpisodeRow): { teamId: number; at: string }[] {
+  if (ep.grouped && ep.status === 'pending' && groupStartBlock(ep)) return [];
   if (isContinuous(ep)) return continuousPlan(ep);
   const baseIso = ep.depart_base ?? ep.start_at;
   if (!baseIso) return [];
@@ -101,7 +106,7 @@ function continuousPlan(ep: EpisodeRow): { teamId: number; at: string }[] {
 
 /** Automatic departure: when due, record the start time of the episode's first leg for the team (for the Starting Line the start is the departure; the follow records completion later). Existing records are left alone */
 export function recordDeparture(ep: EpisodeRow, teamId: number, at: string): boolean {
-  const first = get<{ id: number; sort: number; type: string }>("SELECT id, sort, type FROM legs WHERE episode_id = ? AND type != 'SQ' ORDER BY sort, id LIMIT 1", ep.id);
+  const first = ep.grouped ? teamLegs(ep.id, teamId)[0] : get<{ id: number; sort: number; type: string }>("SELECT id, sort, type FROM legs WHERE episode_id = ? AND type != 'SQ' ORDER BY sort, id LIMIT 1", ep.id);
   if (!first) return false;
   const cur = get('SELECT * FROM progress WHERE episode_id = ? AND team_id = ? AND leg_id = ?', ep.id, teamId, first.id) ?? emptyProgress();
   if (cur.arrived_at) return false;

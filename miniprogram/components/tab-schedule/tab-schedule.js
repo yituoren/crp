@@ -3,7 +3,7 @@
 const { api } = require('../../utils/api');
 const race = require('../../utils/race');
 const auth = require('../../utils/auth');
-const { legName } = require('../../utils/types');
+const { routeLegName } = require('../../utils/types');
 const { confirm, toast } = require('../../utils/dialogs');
 
 const ROLES = [{ value: 'crew', label: '机动' }, { value: 'follow', label: '跟队' }, { value: 'station', label: '站点' }, { value: 'live', label: '直播员' }];
@@ -31,17 +31,21 @@ Component({
       const users = new Map(race.users.map((u) => [u.id, u]));
       this.teams = race.teams;
       this.legs = ep.legs.filter((l) => l.needs_staff);
+      const teamLabel = (id, name) => {
+        const group = race.routeGroup(id, ep);
+        return group ? `${group} 组 · ${name}` : name;
+      };
       const rows = this.form.map((r, i) => {
         const a = race.assignments.find((x) => x.user_id === r.userId);
         const u = users.get(r.userId);
         const badge = a ? BADGE[a.role] : BADGE[u && u.role === 'admin' ? 'admin' : u && u.role === 'host' ? 'host' : 'crew'];
-        const legs = a && a.role === 'station' ? (a.leg_ids || []).map((id) => race.legById.get(id)).filter(Boolean).map((l) => ({ id: l.id, type: l.type, name: legName(l) })) : [];
-        const detail = !a ? '-' : a.role === 'follow' ? a.team_name || '?' : a.role === 'live' ? '全赛段（只读）' : legs.length ? '' : '?';
+        const legs = a && a.role === 'station' ? (a.leg_ids || []).map((id) => race.legById.get(id)).filter(Boolean).map((l) => ({ id: l.id, type: l.type, name: routeLegName(l) })) : [];
+        const detail = !a ? '-' : a.role === 'follow' ? teamLabel(a.team_id, a.team_name || '?') : a.role === 'live' ? '全赛段（只读）' : legs.length ? '' : '?';
         const team = r.teamId ? race.teamById.get(Number(r.teamId)) : null;
         return {
           i, userId: r.userId, name: u ? u.displayName : '?', badge: badge[0], badgeCls: badge[1], detail, legs,
           roleIndex: ROLES.findIndex((x) => x.value === r.role), role: r.role,
-          teamText: team ? team.label : '选择队伍', teamSet: !!team,
+          teamText: team ? teamLabel(team.id, team.label) : '选择队伍', teamSet: !!team,
           legText: r.legIds.length ? `${r.legIds.length} 个环节` : '选择环节（可多选）', legSet: r.legIds.length > 0,
         };
       });
@@ -52,7 +56,7 @@ Component({
       const unassigned = race.aliveTeams().filter((t) => !this.form.some((r) => r.role === 'follow' && Number(r.teamId) === t.id)).map((t) => t.label).join('、');
       this.setData({
         rows, isHost: auth.isHost, conflicts, unassigned,
-        teamLabels: race.teams.map((t) => `${t.label}${t.status !== 'alive' ? '（已淘汰）' : ''}`),
+        teamLabels: race.teams.map((t) => `${teamLabel(t.id, t.label)}${t.status !== 'alive' ? '（已淘汰）' : ''}`),
       });
     },
     pickRole(e) { const i = Number(e.currentTarget.dataset.i); this.form[i].role = ROLES[Number(e.detail.value)].value; this.render(true); },
@@ -61,7 +65,7 @@ Component({
     openLegs(e) {
       const i = Number(e.currentTarget.dataset.i);
       const sel = this.form[i].legIds;
-      this.setData({ picking: { i, name: this.data.rows[i].name }, pickLegs: this.legs.map((l) => ({ id: l.id, type: l.type, name: legName(l), on: sel.includes(l.id) })) });
+      this.setData({ picking: { i, name: this.data.rows[i].name }, pickLegs: this.legs.map((l) => ({ id: l.id, type: l.type, name: routeLegName(l), on: sel.includes(l.id) })) });
     },
     toggleLeg(e) { const k = Number(e.currentTarget.dataset.k); this.setData({ [`pickLegs[${k}].on`]: !this.data.pickLegs[k].on }); },
     closeLegs() { this.setData({ picking: null }); },

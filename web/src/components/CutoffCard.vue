@@ -17,9 +17,9 @@ const now = computed(() => auth.nowMs); // the app clock (server time, every sec
 /** Legs in progress (including side quests): started but not ended, furthest first */
 const currentLegs = computed<Leg[]>(() => {
   const ep = race.currentEpisode; if (!ep) return [];
-  return ep.legs.filter((l) => { const p = race.progressOf(props.teamId, l.id); return !!p?.arrived_at && !p.completed_at && l.cutoffs.length > 0; });
+  return race.teamLegs(props.teamId).filter((l) => { const p = race.progressOf(props.teamId, l.id); return !!p?.arrived_at && !p.completed_at && l.cutoffs.length > 0; });
 });
-const canUse = computed(() => !race.episodePending && !race.episodeFinished && !race.teamLocked(props.teamId) && race.canRecord(props.teamId, 0));
+const canUse = computed(() => !race.episodePending && !race.episodeFinished && !race.teamLocked(props.teamId) && currentLegs.value.some(leg => race.canRecord(props.teamId, leg.id)));
 const fmtCountdown = (ms: number) => { const s = Math.max(0, Math.ceil(ms / 1000)); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60; return (h ? `${h}:` : '') + `${String(m).padStart(2, '0')}:${String(x).padStart(2, '0')}`; };
 function rows(leg: Leg) {
   return leg.cutoffs.map((cf) => {

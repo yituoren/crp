@@ -3,7 +3,7 @@
 const { api } = require('../../utils/api');
 const race = require('../../utils/race');
 const auth = require('../../utils/auth');
-const { legName } = require('../../utils/types');
+const { routeLegName } = require('../../utils/types');
 const { fmtDateTime, fmtPenMin } = require('../../utils/time');
 
 Component({
@@ -14,20 +14,29 @@ Component({
     title: '', canAdd: false, pending: false, finished: false, showTeamPick: false,
     teamOptions: [], teamIndex: -1, legOptions: [], legIndex: -1, minutes: '', reason: '', rows: [],
   },
+  observers: { 'teamId, legId': function () { this.render(); } },
   lifetimes: {
     attached() { this.off = race.subscribe(() => this.render()); this.render(); },
     detached() { this.off && this.off(); },
   },
   methods: {
     render() {
-      const { legId, teamId } = this.data;
+      const { legId, teamId, teamIndex, legIndex } = this.data;
       const ep = race.currentEpisode();
       const canAdd = teamId ? race.canManagePenaltyFor(teamId) : race.canManagePenalty();
-      const teams = race.teams.filter((t) => race.canManagePenaltyFor(t.id));
+      const teams = race.operationTeams(legId).filter((t) => race.canManagePenaltyFor(t.id));
+      const previousTeam = this.teams && this.teams[teamIndex];
+      if (!teamId && previousTeam && previousTeam.id !== (teams[teamIndex] || {}).id) {
+        this.setData({ teamIndex: -1, legIndex: -1 });
+      }
+      const selected = teamId || (teams[this.data.teamIndex] || {}).id;
+      const routeLegs = selected ? race.teamLegs(selected, ep) : (ep && ep.legs) || [];
       const allowed = race.currencyLegIds();
       // leg options: every leg of the episode, stations only their own legs; "other" is hosts only
-      const legs = ((ep && ep.legs) || []).filter((l) => !allowed || allowed.includes(l.id)).map((l) => ({ id: l.id, label: `${l.type} · ${legName(l)}` }));
+      const legs = routeLegs.filter((l) => !allowed || allowed.includes(l.id)).map((l) => ({ id: l.id, label: `${l.type} · ${routeLegName(l)}` }));
       if (auth.isHost) legs.push({ id: 0, label: '其他' });
+      const previousLeg = this.legs && this.legs[legIndex];
+      if (!legId && previousLeg && previousLeg.id !== (legs[legIndex] || {}).id) this.setData({ legIndex: -1 });
       const totals = new Map();
       race.penalties.forEach((p) => totals.set(p.team_id, (totals.get(p.team_id) || 0) + p.minutes));
       // only original rows are shown (reverted ones struck through); reverse rows stay in the database and audit log
@@ -35,7 +44,7 @@ Component({
         const leg = p.leg_id ? race.legById.get(p.leg_id) : null;
         const by = race.penalties.find((x) => x.reverts_id === p.id);
         return {
-          id: p.id, time: fmtDateTime(p.applied_at), team: p.team_name, legType: leg ? leg.type : '', legName: leg ? legName(leg) : (p.leg_name || '其他'),
+          id: p.id, time: fmtDateTime(p.applied_at), team: p.team_name, legType: leg ? leg.type : '', legName: leg ? routeLegName(leg) : (p.leg_name || '其他'),
           penalty: p.minutes > 0, amount: fmtPenMin(p.minutes), net: fmtPenMin(totals.get(p.team_id) || 0), by: p.applied_by_name || '-', reason: p.reason || '-',
           reverted: !!p.reverted, revertedBy: by ? by.applied_by_name || '' : '', canRevert: !p.reverted && race.canRevert(p.applied_by, p.team_id), minutes: p.minutes, teamId: p.team_id,
         };
@@ -47,7 +56,13 @@ Component({
         teamOptions: teams.map((t) => t.label), legOptions: legs.map((l) => l.label), rows,
       });
     },
-    pickTeam(e) { this.setData({ teamIndex: Number(e.detail.value) }); },
+    pickTeam(e) {
+      const index = Number(e.detail.value);
+      const old = this.teams[this.data.teamIndex], next = this.teams[index];
+      const reset = (race.currentEpisode() || {}).grouped && (!old || !next || !race.sameRoute(old.id, next.id));
+      this.setData(reset ? { teamIndex: index, legIndex: -1 } : { teamIndex: index });
+      this.render();
+    },
     pickLeg(e) { this.setData({ legIndex: Number(e.detail.value) }); },
     onInput(e) { this.setData({ [e.currentTarget.dataset.field]: e.detail.value }); },
     add() { this.apply(1); },

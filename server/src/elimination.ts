@@ -1,4 +1,5 @@
 import { all, get, run } from './db.js';
+import { groupPicks, type RouteGroup } from './groupedEpisodes.js';
 import { notify } from './util.js';
 import { pitstopNet, settleEvent, settlementOf } from './progressCore.js';
 
@@ -13,13 +14,13 @@ import { pitstopNet, settleEvent, settlementOf } from './progressCore.js';
  * Results are recomputed after any record changes, so teams come back or get eliminated again, until the episode is
  * finished: a finished episode keeps the eliminations it had. Withdrawn teams are excluded.
  */
-type LegRow = { id: number; episode_id: number; type: string; sort: number; can_eliminate: number; eliminate_count: number };
-type EpisodeRow = { id: number; status: string; eliminate_count: number; eliminate_dt_leg_id: number | null; eliminate_a_count: number; eliminate_b_count: number };
+type LegRow = { route_group: RouteGroup | null; id: number; episode_id: number; type: string; sort: number; can_eliminate: number; eliminate_count: number };
+type EpisodeRow = { grouped: number; odd_eliminate_rank: number | null; id: number; status: string; eliminate_count: number; eliminate_dt_leg_id: number | null; eliminate_a_count: number; eliminate_b_count: number };
 
 /** Leg order across the whole event: episodes by sort, legs by sort */
 export function legOrder(eventId: number): LegRow[] {
   return all<LegRow>(
-    `SELECT l.id, l.episode_id, l.type, l.sort, l.can_eliminate, l.eliminate_count FROM legs l JOIN episodes e ON e.id = l.episode_id
+    `SELECT l.id, l.episode_id, l.type, l.sort, l.route_group, l.can_eliminate, l.eliminate_count FROM legs l JOIN episodes e ON e.id = l.episode_id
      WHERE e.event_id = ? ORDER BY e.sort, e.id, l.sort, l.id`, eventId,
   );
 }
@@ -61,7 +62,7 @@ export function recomputeEliminations(eventId: number): boolean {
   // penalties are settled first: the rankings below depend on what was waited out
   for (const id of settleEvent(eventId)) notify('progress', id);
   const legs = legOrder(eventId);
-  const episodes = all<EpisodeRow>('SELECT id, status, eliminate_count, eliminate_dt_leg_id, eliminate_a_count, eliminate_b_count FROM episodes WHERE event_id = ? ORDER BY sort, id', eventId);
+  const episodes = all<EpisodeRow>('SELECT id, status, grouped, odd_eliminate_rank, eliminate_count, eliminate_dt_leg_id, eliminate_a_count, eliminate_b_count FROM episodes WHERE event_id = ? ORDER BY sort, id', eventId);
   const teams = all<{ id: number; status: string; eliminated_leg_id: number | null; locked_from_leg_id: number | null }>(
     'SELECT id, status, eliminated_leg_id, locked_from_leg_id FROM teams WHERE event_id = ? ORDER BY sort, id', eventId,
   );
@@ -75,8 +76,35 @@ export function recomputeEliminations(eventId: number): boolean {
       for (const t of teams) if (t.status === 'eliminated' && t.eliminated_leg_id && ids.has(t.eliminated_leg_id) && alive.has(t.id)) { alive.delete(t.id); elimAt.set(t.id, t.eliminated_leg_id); }
       continue;
     }
-    for (const leg of epLegs) if (leg.can_eliminate) cut(alive, elimAt, leg.eliminate_count, leg.id, (id) => arrivalMs(id, leg));
+    if (ep.grouped && ep.status === 'pending') continue;
+    const picks = ep.grouped ? groupPicks(ep.id) : [];
+    for (const leg of epLegs) {
+      if (!leg.can_eliminate) continue;
+      const participants = leg.route_group
+        ? new Set(picks.filter(p => p.route_group === leg.route_group && alive.has(p.team_id)).map(p => p.team_id))
+        : alive;
+      cut(participants, elimAt, leg.eliminate_count, leg.id, (id) => arrivalMs(id, leg));
+      if (leg.route_group) for (const id of elimAt.keys()) alive.delete(id);
+    }
     const end = endLeg(epLegs);
+    if (end && ep.grouped) {
+      const pen = pitstopNet(ep.id);
+      for (const [group, quota] of [['A', ep.eliminate_a_count], ['B', ep.eliminate_b_count]] as const) {
+        const ranked = picks.filter(p => p.route_group === group && alive.has(p.team_id))
+          .map(p => ({ ...p, time: checkinMs(p.team_id, ep.id, end, pen.get(p.team_id) ?? 0) }));
+        if (ranked.some(p => p.time === null)) continue;
+        ranked.sort((a, b) => a.time! - b.time! || a.team_id - b.team_id);
+        // Apply both rules to the same standings. An overlapping cut never costs a second team its place.
+        ranked.forEach((p, index) => {
+          const extra = p.is_odd && ep.odd_eliminate_rank !== null && index + 1 >= ep.odd_eliminate_rank;
+          if (extra || index >= ranked.length - quota) {
+            alive.delete(p.team_id);
+            elimAt.set(p.team_id, end.id);
+          }
+        });
+      }
+      continue;
+    }
     if (end && ep.eliminate_dt_leg_id) {
       const dt = get<{ detour_a: string; detour_b: string }>("SELECT detour_a, detour_b FROM legs WHERE id = ? AND episode_id = ? AND type = 'DT'", ep.eliminate_dt_leg_id, ep.id);
       if (!dt) continue;
@@ -92,13 +120,18 @@ export function recomputeEliminations(eventId: number): boolean {
       }
     } else if (end && ep.eliminate_count > 0) { const pen = pitstopNet(ep.id); cut(alive, elimAt, ep.eliminate_count, end.id, (id) => checkinMs(id, ep.id, end, pen.get(id) ?? 0)); }
   }
-  const nextLegId = (legId: number) => { const i = legs.findIndex((l) => l.id === legId); return i >= 0 && i + 1 < legs.length ? legs[i + 1]!.id : -1; }; // -1 = no later leg, nothing to lock
+  const nextLegId = (legId: number) => {
+    const i = legs.findIndex(l => l.id === legId);
+    const leg = legs[i];
+    if (!leg) return null;
+    return legs.slice(i + 1).find(l => !leg.route_group || l.episode_id !== leg.episode_id || !l.route_group || l.route_group === leg.route_group)?.id ?? null;
+  };
   let changed = false;
   for (const t of teams) {
     if (t.status === 'withdrawn') continue;
     const legId = elimAt.get(t.id) ?? null;
     const status = legId ? 'eliminated' : 'alive';
-    const locked = legId ? (nextLegId(legId) === -1 ? null : nextLegId(legId)) : null;
+    const locked = legId ? nextLegId(legId) : null;
     if (status !== t.status || legId !== t.eliminated_leg_id || locked !== t.locked_from_leg_id) {
       run('UPDATE teams SET status = ?, eliminated_leg_id = ?, locked_from_leg_id = ? WHERE id = ?', status, legId, locked, t.id);
       changed = true;
@@ -118,7 +151,8 @@ export function isLegLocked(eventId: number, team: { locked_from_leg_id: number 
 
 /** Withdrawal: earlier records stay; lock from the leg after the last recorded one, or from the first leg when nothing was recorded */
 export function lockFromAfterLastRecord(eventId: number, teamId: number): number | null {
-  const legs = legOrder(eventId);
+  const groups = new Map(all('SELECT episode_id,route_group FROM episode_groups WHERE team_id=?', teamId).map(p => [p.episode_id, p.route_group]));
+  const legs = legOrder(eventId).filter(l => !l.route_group || !groups.has(l.episode_id) || groups.get(l.episode_id) === l.route_group);
   if (!legs.length) return null;
   // Only end times count: the next leg's start time is chained automatically and does not mean the team reached it
   const recorded = new Set(all<{ leg_id: number }>('SELECT leg_id FROM progress WHERE team_id = ? AND completed_at IS NOT NULL', teamId).map((r) => r.leg_id));

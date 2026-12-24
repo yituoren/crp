@@ -1,7 +1,7 @@
 export type Role = 'admin' | 'host' | 'crew';
 export const ROLE_LABEL: Record<Role, string> = { admin: '管理员', host: '主办', crew: '幕后' };
 export interface User { id: number; username: string; displayName: string; role: Role; disabled?: number; createdAt?: string | null }
-export interface EventInfo { id: number; hash: string; name: string; teamSize: number; currencyMode: 'yuan' | 'coin'; rbGap: number; inviteCode?: string; ownerId: number | null; myRole: 'admin' | 'host' | 'crew' }
+export interface EventInfo { groupedEpisodes?: boolean; id: number; hash: string; name: string; teamSize: number; currencyMode: 'yuan' | 'coin'; rbGap: number; inviteCode?: string; ownerId: number | null; myRole: 'admin' | 'host' | 'crew' }
 export interface EventSummary { id: number; hash: string; name: string; joined: boolean; pending: boolean; role: 'admin' | 'host' | 'crew'; ownerName: string; memberCount: number; episodeCount: number; status: 'pending' | 'running' | 'finished'; createdAt: string }
 
 export const LEG_TYPES = ['SL', 'RI', 'TI', 'DT', 'RB', 'FF', 'Union', 'Shuffle', 'UT', 'YD', 'SB', 'FO', 'Trap', 'SQ', 'PS'] as const;
@@ -28,15 +28,31 @@ export const hasStart = (_t: LegType) => true; // every leg has a start and an e
 export const isDestinationLeg = (t: LegType) => t === 'RI' || t === 'PS';
 /** Type label: the pit stop of the last episode is called "finish" */
 export const legTypeLabel = (t: LegType, lastEpisode: boolean) => (t === 'PS' && lastEpisode ? '终点' : LEG_TYPE_LABEL[t]);
-export const legName = (l: { type: LegType; name: string }) => (l.type === 'RI' ? `→ ${l.name}` : l.name);
+export const legName = (l: { type: LegType; name: string; route_group?: RouteGroup | null }) =>
+  (l.route_group ? `${l.route_group} 组 · ` : '') + (l.type === 'RI' ? `→ ${l.name}` : l.name);
 export const RECORD_MODE_LABEL: Record<RecordMode, string> = { none: '不记录时间', single: '只记一次（出发/打卡/签到）', full: '记开始与完成' };
 
 export interface Attachment { id: number; leg_id: number; filename: string; mime: string; size: number; url: string; created_at: string }
+export type RouteGroup = 'A' | 'B';
+export interface GroupSelection {
+  order: number[];
+  picks: { team_id: number; route_group: RouteGroup; pick_order: number; is_odd: number }[];
+  next_team_id: number | null;
+  capacity: number;
+  ready: boolean;
+  blocked: string | null;
+}
 export interface Leg {
+  route_group?: RouteGroup | null;
   id: number; episode_id: number; sort: number; type: LegType; name: string; description: string; address: string; map_url: string;
   clue_text: string; judge_criteria: string | null; open_time: string; close_time: string; detour_a: string; detour_b: string; dt_group_duel: number; duel_wait_min: number | null; needs_staff: number; record_mode: RecordMode; cutoff_start: number; cutoff_interval: number; shop_open: number; can_eliminate: number; eliminate_count: number; attachments: Attachment[]; cutoffs: Cutoff[]; shop: LegShopItem[]; tips: LegTip[];
 }
-export interface Episode { id: number; code: string; name: string; budget: number; sort: number; status: 'pending' | 'running' | 'finished'; notes: string; started_at: string | null; finished_at: string | null; start_at: string | null; inherit_rank: number; start_gap_min: number; continuous_wait_min: number | null; eliminate_count: number; eliminate_dt_leg_id: number | null; eliminate_a_count: number; eliminate_b_count: number; legs: Leg[] }
+export interface Episode {
+  grouped?: 0 | 1;
+  group_rank_episode_id?: number | null;
+  odd_eliminate_rank?: number | null;
+  group_selection?: GroupSelection;
+  id: number; code: string; name: string; budget: number; sort: number; status: 'pending' | 'running' | 'finished'; notes: string; started_at: string | null; finished_at: string | null; start_at: string | null; inherit_rank: number; start_gap_min: number; continuous_wait_min: number | null; eliminate_count: number; eliminate_dt_leg_id: number | null; eliminate_a_count: number; eliminate_b_count: number; legs: Leg[] }
 /** label: "number short name" when a short name is set, otherwise full_label ("number A&B") */
 export interface Team { id: number; code: string; name: string; members: string[]; short_name: string; label: string; full_label: string; status: 'alive' | 'eliminated' | 'withdrawn'; currency: number; sort: number; rbCounts: Record<string, number>; inventory: { name: string; count: number }[]; eliminated_leg_id: number | null; locked_from_leg_id: number | null }
 export interface Assignment { id: number; episode_id: number; user_id: number; role: 'follow' | 'station' | 'live'; team_id: number | null; leg_id: number | null; leg_ids: number[]; leg_names: string[]; username: string; display_name: string; team_name: string | null }
@@ -88,6 +104,8 @@ export interface LegShopItem { id: number; item_id: number; name: string; price:
 /** "已售 n · 剩 m" / "已售 n · 售罄" / "已售 n · 不限" */
 export function stockText(s: LegShopItem) { return `已售 ${s.sold} · ${s.remaining === null ? '不限' : s.remaining === 0 ? '售罄' : `剩 ${s.remaining}`}`; }
 export interface PitstopRow {
+  route_group?: RouteGroup | null;
+  group_rank?: number | null;
   team_id: number; team_code: string; team_name: string; team_status: Team['status']; checkin_at: string | null; checkin_source: 'manual' | 'progress' | null;
   penalty_minutes: number; final_time: string | null; rank: number | null; eliminated: boolean; note: string;
 }
