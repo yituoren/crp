@@ -21,7 +21,7 @@
     <view class="card-header"><text>路线选组</text><text class="text-sm text-gray">{{selection.ready ? '已选完' : '已选 ' + selection.picked + ' / ' + selection.total}}</text></view>
     <view wx:if="{{selection.blocked}}" class="alert alert-warning">{{selection.blocked}}</view>
     <view wx:elif="{{!selection.ready && selection.next}}" class="te-next">轮到 {{selection.next}} 选组</view>
-    <view wx:if="{{selection.order}}" class="text-sm text-gray te-order">{{selection.source}} 排名顺序　{{selection.order}}</view>
+    <view wx:if="{{selection.order}}" class="text-sm text-gray te-order">{{ep.status === 'pending' ? '上一赛段 ' + selection.source + ' 结算排名' : '选组顺序'}}　{{selection.order}}</view>
     <view class="te-groups">
       <view wx:for="{{selection.groups}}" wx:key="group" class="te-group">
         <view class="flex-between"><text class="strong">{{item.group}} 组</text><text class="text-xs text-gray">{{item.count}} 队</text></view>
@@ -65,7 +65,7 @@
     <view class="form-group"><view class="label">名称</view><input value="{{form.name}}" data-field="name" bindinput="onField" /></view>
     <block wx:if="{{creating || showMode}}">
       <check-box checked="{{form.grouped}}" disabled="{{!creating && !canChangeMode}}" label="分组赛段" bind:change="onMode" />
-      <view wx:if="{{form.grouped}}" class="text-xs text-gray mb-2">两组各走自己的路线，共用一个终点。{{!creating && !ep.grouped ? '原有环节将归入 A 组。' : ''}}{{!creating && selection && selection.picked && ep.status === 'pending' ? '调整模式或排名来源前，请先撤销全部选组。' : ''}}</view>
+      <view wx:if="{{form.grouped}}" class="text-xs text-gray mb-2">两组各走自己的路线，共用一个终点。{{!creating && !ep.grouped ? '原有环节将归入 A 组。' : ''}}{{!creating && selection && selection.picked && ep.status === 'pending' ? '修改赛段类型前，请先撤销全部选组。' : ''}}</view>
       <view wx:elif="{{!creating && ep.grouped}}" class="text-xs text-gray mb-2">改回单一赛段后，将按 A 组、B 组的顺序合并路线。</view>
     </block>
     <view class="form-group"><view class="label">本赛段补充{{label}}（{{unit}}/队）</view><input type="digit" value="{{form.budget}}" data-field="budget" bindinput="onField" /></view>
@@ -82,9 +82,7 @@
       </block>
     </block>
     <block wx:if="{{form.grouped}}">
-      <view class="form-group"><view class="label">第一天排名来源</view>
-        <picker range="{{form.sources}}" range-key="label" value="{{form.sourceIndex}}" disabled="{{!creating && !canChangeMode}}" data-field="sourceIndex" bindchange="onEliminationField"><view class="field">{{form.sources[form.sourceIndex].label}}<icon-m name="expand_more" size="18" color="#444746" /></view></picker>
-      </view>
+      <view class="text-xs text-gray mb-2">按上一赛段的结算排名依次选组。两组先平分队伍，奇数时最后一队任选一组。</view>
       <view class="te-groups">
         <view class="form-group"><view class="label">A 组淘汰队数</view><input type="number" value="{{form.quotaA}}" disabled="{{!creating && !editable}}" data-field="quotaA" bindinput="onEliminationField" /></view>
         <view class="form-group"><view class="label">B 组淘汰队数</view><input type="number" value="{{form.quotaB}}" disabled="{{!creating && !editable}}" data-field="quotaB" bindinput="onEliminationField" /></view>

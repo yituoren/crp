@@ -66,7 +66,7 @@ async function choose(group?: RouteGroup) {
     <p v-if="selection.blocked && pending" class="alert alert-warning">{{ selection.blocked }}</p>
     <template v-else-if="pending && next">
       <p class="mb-1">轮到 <strong>{{ label(next) }}</strong> 选组<span v-if="oddTurn">，两组已平分，最后一队可以任选一组</span></p>
-      <p v-if="selection.order.length" class="text-xs text-gray mb-2">按 {{ source?.code }} 结算名次依次选择　{{ selection.order.map(id => race.teamById.get(id)?.code).join(' → ') }}</p>
+      <p v-if="selection.order.length" class="text-xs text-gray mb-2">上一赛段 {{ source?.code }} 结算排名　{{ selection.order.map(id => race.teamById.get(id)?.code).join(' → ') }}</p>
     </template>
     <div class="grid grid-2">
       <div v-for="g in groups" :key="g.group" class="group-roster">

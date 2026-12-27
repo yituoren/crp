@@ -186,15 +186,12 @@ Component({
       if (!ep || !auth.isHost) return;
       this.eliminationEdited = false;
       const mode = ep.eliminate_dt_leg_id ? 'group' : ep.eliminate_count > 0 ? 'normal' : 'none';
-      const prior = creating ? race.episodes : race.episodes.slice(0, race.episodes.indexOf(ep));
-      const sources = prior.map((e) => ({ id: e.id, label: `${e.code} · ${e.name}` }));
-      const sourceIndex = sources.findIndex((e) => e.id === ep.group_rank_episode_id);
       const dtOptions = ep.legs.filter((leg) => leg.type === 'DT').map((leg) => ({ id: leg.id, name: leg.name, a: leg.detour_a || 'A', b: leg.detour_b || 'B' }));
       dtOptions.unshift({ id: null, name: dtOptions.length ? '请选择 DT' : '请先添加 DT 环节', a: 'A', b: 'B' });
       this.setData({
         editing: true, creating,
         form: {
-          grouped: !!ep.grouped, sources, sourceIndex: sourceIndex < 0 ? sources.length - 1 : sourceIndex,
+          grouped: !!ep.grouped,
           oddRule: ep.odd_eliminate_rank != null, oddRank: String(ep.odd_eliminate_rank || ''),
           name: ep.name, budget: String(ep.budget || 0), statusIndex: STATUS_OPTIONS.findIndex((s) => s.value === ep.status), notes: ep.notes,
           startAt: ep.start_at || '', inheritRank: !!ep.inherit_rank, startGapMin: String(ep.start_gap_min || 0),
@@ -244,15 +241,15 @@ Component({
         const a = f.grouped ? Number(f.quotaA) : mode === 'group' ? Number(f.eliminateACount) : 0;
         const b = f.grouped ? Number(f.quotaB) : mode === 'group' ? Number(f.eliminateBCount) : 0;
         if (f.grouped) {
-          if (!auth.event.groupedEpisodes || !f.sources[f.sourceIndex]) { toast('请选择第一天排名来源'); return; }
+          if (!auth.event.groupedEpisodes || (!creating && this.isFirst(ep))) { toast('当前赛段不可分组'); return; }
           if (f.quotaA === '' || f.quotaB === '' || ![a, b].every((n) => Number.isSafeInteger(n) && n >= 0)) {
             toast('两组淘汰队数须为非负整数'); return;
           }
           const threshold = f.oddRule ? Number(f.oddRank) : null;
           if (f.oddRule && (!Number.isSafeInteger(threshold) || threshold < 1)) { toast('请填写正整数名次'); return; }
-          Object.assign(body, { grouped: true, groupRankEpisodeId: f.sources[f.sourceIndex].id, oddEliminateRank: threshold });
+          Object.assign(body, { grouped: true, oddEliminateRank: threshold });
         } else if (!creating && ep.grouped) {
-          Object.assign(body, { grouped: false, groupRankEpisodeId: null, oddEliminateRank: null });
+          Object.assign(body, { grouped: false, oddEliminateRank: null });
         }
         if (mode === 'group') {
           if (!ep.legs.some((leg) => leg.type === 'DT' && leg.id === dtId)) { toast('请选择本赛段的 DT'); return; }

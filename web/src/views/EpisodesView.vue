@@ -28,11 +28,10 @@ const creating = ref(false);
 const epForm = reactive({
   name: '', budget: 0, status: 'pending', notes: '', startAt: '', inheritRank: false, startGapMin: 0, continuous: false, waitMin: 0,
   eliminateMode: 'none', eliminateCount: '' as number | '', eliminateDtLegId: null as number | null, eliminateACount: 0, eliminateBCount: 0,
-  mode: 'single', groupRankEpisodeId: null as number | null, quotaA: 0, quotaB: 0, oddRule: false, oddRank: '' as number | '',
+  mode: 'single', quotaA: 0, quotaB: 0, oddRule: false, oddRank: '' as number | '',
 });
-const priorEpisodes = computed(() => creating.value ? race.episodes : race.episodes.slice(0, race.episodes.findIndex(e => e.id === ep.value?.id)));
 const isFirstEp = computed(() => !!ep.value && race.episodes[0]?.id === ep.value.id);
-const canGroup = computed(() => auth.event.groupedEpisodes && priorEpisodes.value.length > 0);
+const canGroup = computed(() => auth.event.groupedEpisodes && (creating.value ? race.episodes.length > 0 : !!ep.value && !isFirstEp.value));
 const grouped = computed(() => !!canGroup.value && epForm.mode === 'grouped');
 const modeLocked = computed(() => !creating.value && (ep.value?.status !== 'pending' || !!ep.value?.group_selection?.picks.length));
 const startBlocked = computed(() => {
@@ -52,7 +51,6 @@ function openEpEdit(create = false) {
     eliminateMode: e?.eliminate_dt_leg_id ? 'group' : e?.eliminate_count ? 'normal' : 'none', eliminateCount: e?.eliminate_count || '',
     eliminateDtLegId: e?.eliminate_dt_leg_id ?? null, eliminateACount: e?.eliminate_dt_leg_id ? e.eliminate_a_count : 0,
     eliminateBCount: e?.eliminate_dt_leg_id ? e.eliminate_b_count : 0, mode: e?.grouped ? 'grouped' : 'single',
-    groupRankEpisodeId: e?.group_rank_episode_id ?? priorEpisodes.value.at(-1)?.id ?? null,
     quotaA: e?.grouped ? e.eliminate_a_count : 0, quotaB: e?.grouped ? e.eliminate_b_count : 0,
     oddRule: e?.odd_eliminate_rank != null, oddRank: e?.odd_eliminate_rank ?? '',
   });
@@ -78,12 +76,10 @@ async function saveEp() {
     eliminateBCount: grouped.value ? epForm.quotaB : byDt ? epForm.eliminateBCount : 0,
     ...(canGroup.value && {
       grouped: grouped.value,
-      groupRankEpisodeId: grouped.value ? epForm.groupRankEpisodeId : null,
       oddEliminateRank: grouped.value && epForm.oddRule ? epForm.oddRank : null,
     }),
   };
   if (grouped.value) {
-    if (!priorEpisodes.value.some(e => e.id === epForm.groupRankEpisodeId)) { ui.toast('请选择第一天排名所在的赛段', 'error'); return; }
     if (![epForm.quotaA, epForm.quotaB].every(n => Number.isSafeInteger(n) && n >= 0)) { ui.toast('请填写两组的淘汰队数，可填 0', 'error'); return; }
     if (epForm.oddRule && (!Number.isSafeInteger(epForm.oddRank) || Number(epForm.oddRank) < 1)) { ui.toast('请填写正整数名次', 'error'); return; }
   }
@@ -266,7 +262,7 @@ const statusLabel: Record<string, string> = { pending: '未开始', running: '�
       <label>赛段类型</label>
       <MSelect v-model="epForm.mode" outlined :disabled="modeLocked" :options="[{ value: 'single', label: '单一赛段' }, { value: 'grouped', label: '分组赛段' }]" />
     </div>
-    <p v-if="!creating && canGroup && modeLocked && ep?.status === 'pending'" class="text-xs text-gray mb-2">撤销所有选组后可修改赛段类型和选组顺序。</p>
+    <p v-if="!creating && canGroup && modeLocked && ep?.status === 'pending'" class="text-xs text-gray mb-2">撤销所有选组后可修改赛段类型。</p>
     <p v-if="!creating && canGroup && !!ep?.grouped !== !!grouped" class="text-xs text-gray mb-2">
       {{ grouped ? '现有环节将归入 A 组，终点由两组共用。保存后可添加 B 组环节或调整所属路线。' : '两条路线将合并为一条，A 组环节排在 B 组环节前。' }}
     </p>
@@ -282,11 +278,7 @@ const statusLabel: Record<string, string> = { pending: '未开始', running: '�
       </template>
     </template>
     <template v-if="grouped">
-      <div class="form-group">
-        <label>第一天排名所在赛段</label>
-        <MSelect v-model="epForm.groupRankEpisodeId" outlined :disabled="modeLocked" :options="priorEpisodes.map(e => ({ value: e.id, label: e.code === e.name ? e.code : e.code + ' · ' + e.name }))" />
-      </div>
-      <p class="text-xs text-gray mb-2">按该赛段结算名次从前往后选组。两组先平分队伍，奇数时最后一队任选一组。</p>
+      <p class="text-xs text-gray mb-2">按上一赛段的结算排名依次选组。两组先平分队伍，奇数时最后一队任选一组。</p>
       <div class="field-2">
         <div class="form-group"><label>A 组淘汰末尾队数</label><input v-model.number="epForm.quotaA" type="number" min="0" step="1" inputmode="numeric" :disabled="!elimEditable" /></div>
         <div class="form-group"><label>B 组淘汰末尾队数</label><input v-model.number="epForm.quotaB" type="number" min="0" step="1" inputmode="numeric" :disabled="!elimEditable" /></div>

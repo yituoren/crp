@@ -147,6 +147,14 @@ export function currentLegOf(episodeId: number, teamId: number): number | null {
   )?.id ?? null;
 }
 
+/** Selection and departure use the same event order. Exclude the current row even when previewing a new sort. */
+export function previousEpisode(ep: { event_id: number; id: number; sort: number }) {
+  return get<{ id: number; status: string; code: string }>(
+    `SELECT id, status, code FROM episodes WHERE event_id = ? AND id != ?
+      AND (sort < ? OR (sort = ? AND id < ?)) ORDER BY sort DESC, id DESC LIMIT 1`,
+    ep.event_id, ep.id, ep.sort, ep.sort, ep.id) ?? null;
+}
+
 /** Final ranking of an episode (team ids in order): pit-stop check-in (manual wins) + the net penalty settled there; withdrawn teams are not ranked; teams without a result follow in team order */
 export function finalRanking(episodeId: number, useDisplayedTies = false): number[] {
   const ep = get<{ event_id: number; grouped: number }>('SELECT event_id, grouped FROM episodes WHERE id = ?', episodeId);

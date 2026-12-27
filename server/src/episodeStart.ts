@@ -4,7 +4,8 @@ import type { AuthUser } from './auth.js';
 import { groupStartBlock, type GroupEpisode } from './groupedEpisodes.js';
 import { teamLegs } from './teamRoute.js';
 import { teamLabelMap } from './routes/teams.js';
-import { emptyProgress, finalRanking, upsertProgress, pitstopNet } from './progressCore.js';
+import { emptyProgress, finalRanking, previousEpisode, upsertProgress, pitstopNet } from './progressCore.js';
+export { previousEpisode };
 
 export const SYSTEM_USER: AuthUser = { id: 0, username: 'system', displayName: '系统', role: 'admin' };
 
@@ -45,11 +46,6 @@ export function startBlockedReason(ep: EpisodeRow): string | null {
   if (blocked) return blocked;
   const prev = previousEpisode(ep);
   return prev && prev.status === 'pending' ? `${prev.code} 还没有开始，不能开始 ${ep.code}` : null;
-}
-
-/** The previous episode in order */
-export function previousEpisode(ep: EpisodeRow) {
-  return get<EpisodeRow>('SELECT * FROM episodes WHERE event_id = ? AND (sort < ? OR (sort = ? AND id < ?)) ORDER BY sort DESC, id DESC LIMIT 1', ep.event_id, ep.sort, ep.sort, ep.id) ?? null;
 }
 
 /**

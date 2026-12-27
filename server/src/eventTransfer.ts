@@ -8,7 +8,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { all, get, run, tx, now, UPLOAD_DIR } from './db.js';
 import { joinEvent, type AuthUser } from './auth.js';
-import { groupAccess, precedingRankSource, validateRouteStructure } from './groupedEpisodes.js';
+import { groupAccess, syncGroupPredecessors, validateRouteStructure } from './groupedEpisodes.js';
 import { HttpError } from './util.js';
 
 export const EVENT_FILE_FORMAT = 'crp-event-v1';
@@ -133,7 +133,7 @@ export function importEvent(d: Dump, me: AuthUser): { id: number; hash: string; 
   let invite = String(d.event.invite_code ?? '');
   while (!invite || get('SELECT 1 FROM events WHERE invite_code = ?', invite)) invite = randomCode();
 
-  const hasGroups = t('episodes').some(ep => ep.grouped || ep.group_rank_episode_id != null || ep.odd_eliminate_rank != null)
+  const hasGroups = t('episodes').some(ep => ep.grouped || ep.odd_eliminate_rank != null)
     || t('legs').some(l => l.route_group != null) || t('episode_groups').length > 0;
   if (hasGroups && !groupAccess(invite)) throw bad('此文件包含当前比赛不可用的赛段设置，请检查邀请码是否可用');
   const newFiles: { path: string; data: string }[] = [];
@@ -168,19 +168,18 @@ export function importEvent(d: Dump, me: AuthUser): { id: number; hash: string; 
 
     copy('shop_items', (r) => ({ ...r, event_id: evId }));
     // A pending episode whose scheduled start has passed would auto-start immediately: drop the stale schedule
-    copy('episodes', (r) => ({ ...r, event_id: evId, start_at: r.status === 'pending' && r.start_at && r.start_at <= nowIso ? null : r.start_at }));
+    copy('episodes', (r) => ({ ...r, event_id: evId, group_rank_episode_id: null, start_at: r.status === 'pending' && r.start_at && r.start_at <= nowIso ? null : r.start_at }));
     copy('legs', (r) => ({ ...r, episode_id: ref('episodes', r.episode_id) }));
     relink('episodes', 'eliminate_dt_leg_id', 'legs');
-    relink('episodes', 'group_rank_episode_id', 'episodes');
     if (hasGroups) {
+      syncGroupPredecessors(evId);
       for (const ep of all('SELECT * FROM episodes WHERE event_id=?', evId)) {
         if (ep.grouped) {
-          if (!ep.group_rank_episode_id || !precedingRankSource(evId, ep.id, ep.sort, ep.group_rank_episode_id)
-              || ep.eliminate_dt_leg_id || ep.eliminate_count
+          if (ep.eliminate_dt_leg_id || ep.eliminate_count
               || ![ep.eliminate_a_count, ep.eliminate_b_count].every(n => Number.isSafeInteger(n) && n >= 0)
-              || (ep.odd_eliminate_rank != null && !Number.isSafeInteger(ep.odd_eliminate_rank))) throw bad('分组赛段排名来源或淘汰设置无效');
+              || (ep.odd_eliminate_rank != null && !Number.isSafeInteger(ep.odd_eliminate_rank))) throw bad('分组赛段淘汰设置无效');
           validateRouteStructure(ep.id);
-        } else if (ep.group_rank_episode_id != null || ep.odd_eliminate_rank != null ||
+        } else if (ep.odd_eliminate_rank != null ||
           get('SELECT 1 FROM legs WHERE episode_id=? AND route_group IS NOT NULL', ep.id)) throw bad('单一赛段不能包含分组路线');
       }
     }

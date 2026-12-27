@@ -52,7 +52,7 @@ try {
   const source = (await call('POST', '/episodes', {})).id;
   const dest = (await call('POST', '/episodes', {})).id;
   const url = '/episodes/' + dest;
-  const mode = { grouped: true, groupRankEpisodeId: source, eliminateACount: 1, eliminateBCount: 0, oddEliminateRank: 2 };
+  const mode = { grouped: true, eliminateACount: 1, eliminateBCount: 0, oddEliminateRank: 2 };
   const episode = () => get<any>('SELECT * FROM episodes WHERE id=?', dest)!;
   const state = () => (loadEpisodes(eventId).find((e: any) => e.id === dest) as any).group_selection;
   const pick = (teamId: number, group: string, status = 200) => call('POST', url + '/groups', { teamId, group }, status);
@@ -155,18 +155,49 @@ try {
   run('UPDATE episodes SET odd_eliminate_rank=NULL,eliminate_b_count=1 WHERE id=?', dest);
   recomputeEliminations(eventId);
   assert.deepEqual(eliminated(), [two, four], 'penalty off and separate quotas');
+
+  // EP1's winner is not EP2's winner. A legacy client cannot select EP1 or bypass an unfinished EP2.
+  const third = (await call('POST', '/episodes', { grouped: true, groupRankEpisodeId: source })).id;
+  const thirdUrl = '/episodes/' + third;
+  const readThird = async () => (await call('GET', '/episodes')).episodes.find((e: any) => e.id === third);
+  assert.equal((await readThird()).group_rank_episode_id, dest);
+  await call('PUT', thirdUrl, { sort: 0 }, 400);
+  // Before any picks, moving or deleting the intervening episode changes the source immediately.
+  const intervening = (await call('POST', '/episodes', {})).id;
+  await call('PUT', thirdUrl, { sort: 5 });
+  assert.equal((await readThird()).group_rank_episode_id, intervening);
+  await call('DELETE', '/episodes/' + intervening);
+  assert.equal((await readThird()).group_rank_episode_id, dest);
+  await call('PUT', thirdUrl, { sort: episode().sort, groupRankEpisodeId: source });
+  assert.equal((await readThird()).group_rank_episode_id, dest, 'episode ID breaks equal sort positions');
+  await call('POST', thirdUrl + '/groups', { teamId: one, group: 'A' }, 400);
+  await call('POST', thirdUrl + '/groups', { teamId: three, group: 'A' }, 400);
   await call('POST', url + '/finish', {});
+  // A stored choice from an older release cannot override the actual predecessor, either.
+  run('UPDATE episodes SET group_rank_episode_id=? WHERE id=?', source, third);
+  const current = await readThird();
+  assert.equal(current.group_rank_episode_id, dest);
+  assert.deepEqual(current.group_selection.order, [three, one, odd]);
+  await call('POST', thirdUrl + '/groups', { teamId: one, group: 'A' }, 400);
+  await call('POST', thirdUrl + '/groups', { teamId: three, group: 'B' });
+  await call('PUT', thirdUrl, { sort: 1 }, 400);
+  await call('DELETE', url, {}, 400);
+  assert.equal((await readThird()).group_selection.next_team_id, one);
+
   const dump = parseEventFile(exportEvent(eventId));
   assert.throws(() => importEvent(dump, host), /邀请码/);
   process.env.GROUPED_EPISODES_PUBLIC = '1';
   const invalid = structuredClone(dump);
   invalid.tables.episode_groups.find(p => p.team_id === one)!.route_group = 'B';
   assert.throws(() => importEvent(invalid, host), /进度与所选路线不匹配/);
+  dump.tables.episodes.find(e => e.id === third)!.group_rank_episode_id = source;
   const clone = importEvent(dump, host);
   const copied = loadEpisodes(clone.id) as any[];
   assert.equal(copied[1].group_rank_episode_id, copied[0].id);
   assert.equal(copied[1].group_selection.picks.length, 5);
   assert.ok(copied[1].group_selection.picks.every((p: any) => !ids.includes(p.team_id)));
+  assert.equal(copied[2].group_rank_episode_id, copied[1].id, 'ignore the legacy source in an imported race');
+  assert.equal(copied[2].group_selection.next_team_id, copied[1].group_selection.picks[0].team_id);
   delete process.env.GROUPED_EPISODES_PUBLIC;
   await call('POST', url + '/reset', {});
   assert.equal(state().picks.length, 0);

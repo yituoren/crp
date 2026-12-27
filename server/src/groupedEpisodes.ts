@@ -1,6 +1,6 @@
 import { all, get, run } from './db.js';
 import { bad, notFound } from './util.js';
-import { finalRanking } from './progressCore.js';
+import { finalRanking, previousEpisode } from './progressCore.js';
 
 export type RouteGroup = 'A' | 'B';
 export type GroupEpisode = {
@@ -21,33 +21,47 @@ export function requireGroupAccess(eventId: number) {
 
 export const isRouteGroup = (v: unknown): v is RouteGroup => v === 'A' || v === 'B';
 
-export function precedingRankSource(eventId: number, id: number, sort: number, sourceId?: number | null) {
-  const row = get<{ id: number; status: string; code: string }>(
-    `SELECT id,status,code FROM episodes WHERE event_id=? AND id!=? AND (sort<? OR (sort=? AND id<?))
-      AND (? IS NULL OR id=?) ORDER BY sort DESC,id DESC LIMIT 1`,
-    eventId, id, sort, sort, id, sourceId ?? null, sourceId ?? null);
-  return row ?? null;
+/** Snapshot actual predecessors before moving or deleting a stage, ignoring legacy choices. */
+export function lockedGroupPredecessors(eventId: number) {
+  const locked = all<{ id: number; event_id: number; sort: number }>(`SELECT id, event_id, sort FROM episodes e
+    WHERE event_id=? AND grouped=1 AND (status!='pending' OR EXISTS
+      (SELECT 1 FROM episode_groups WHERE episode_id=e.id))`, eventId);
+  return new Map(locked.map(ep => [ep.id, previousEpisode(ep)?.id]));
+}
+
+/** Keep the legacy ID for readers of backups. Never take it as input for ranking. */
+export function syncGroupPredecessors(eventId: number, locked?: Map<number, number | undefined>) {
+  const episodes = all<{ id: number; grouped: number; group_rank_episode_id: number | null }>(
+    'SELECT id, grouped, group_rank_episode_id FROM episodes WHERE event_id=? ORDER BY sort,id', eventId);
+  episodes.forEach((ep, index) => {
+    if (!ep.grouped) return;
+    const prev = episodes[index - 1];
+    if (!prev) throw bad('第一个赛段不能设为分组赛段');
+    if (locked?.has(ep.id) && locked.get(ep.id) !== prev.id) {
+      throw bad('分组赛段已选组或已开始，不能更换它的上一赛段');
+    }
+    if (prev.id === ep.group_rank_episode_id) return;
+    run('UPDATE episodes SET group_rank_episode_id=? WHERE id=?', prev.id, ep.id);
+  });
 }
 
 export function groupSettings(before: GroupEpisode, body: Record<string, any>, sort: number) {
   const grouped = body.grouped === undefined ? before.grouped : Number(body.grouped);
-  if (grouped || before.grouped || body.groupRankEpisodeId != null || body.oddEliminateRank != null) requireGroupAccess(before.event_id);
+  if (grouped || before.grouped || body.oddEliminateRank != null) requireGroupAccess(before.event_id);
   if (body.grouped !== undefined && ![true, false, 0, 1].includes(body.grouped)) throw bad('赛段模式无效');
   let source: number | null = null;
   let rank: number | null = null;
   if (grouped) {
-    const id = body.groupRankEpisodeId === undefined ? before.group_rank_episode_id : body.groupRankEpisodeId;
-    if (id != null && !Number.isSafeInteger(id)) throw bad('请选择第一天排名对应的赛段');
-    source = precedingRankSource(before.event_id, before.id, sort, id)?.id ?? null;
-    if (!source) throw bad('请选择本场比赛中排在前面的赛段作为第一天排名来源');
+    source = previousEpisode({ ...before, sort })?.id ?? null;
+    if (!source) throw bad('第一个赛段不能设为分组赛段');
     rank = body.oddEliminateRank === undefined ? before.odd_eliminate_rank : body.oddEliminateRank;
     if (rank !== null && (!Number.isSafeInteger(rank) || rank < 1)) throw bad('排名惩罚的起始名次必须是正整数');
-  } else if (body.oddEliminateRank != null || body.groupRankEpisodeId != null) {
+  } else if (body.oddEliminateRank != null) {
     throw bad('单一赛段不能设置分组排名规则');
   }
   if (grouped !== before.grouped || source !== before.group_rank_episode_id) {
     if (before.status !== 'pending' || get('SELECT 1 FROM progress WHERE episode_id=? LIMIT 1', before.id)) {
-      throw bad('已有比赛记录，请先重置赛段再切换模式或排名来源');
+      throw bad('已有比赛记录，请先重置赛段再切换模式或调整顺序');
     }
     if (get('SELECT 1 FROM episode_groups WHERE episode_id=?', before.id)) throw bad('请先按倒序撤销已选组的队伍');
   }
@@ -64,19 +78,19 @@ export function groupSelection(ep: GroupEpisode) {
   if (ep.status !== 'pending') {
     return { picks, order: picks.map(p => p.team_id), next_team_id: null, capacity: Math.floor(picks.length / 2), ready: true, blocked: null };
   }
-  const source = precedingRankSource(ep.event_id, ep.id, ep.sort, ep.group_rank_episode_id);
+  const source = previousEpisode(ep);
   const alive = new Set(all<{ id: number }>("SELECT id FROM teams WHERE event_id=? AND status='alive'", ep.event_id).map(t => t.id));
   const capacity = Math.floor(alive.size / 2);
   let blocked: string | null = null;
   let order: number[] = [];
-  if (!source || source.status !== 'finished') blocked = '请先结束第一天排名对应的赛段';
+  if (!source || source.status !== 'finished') blocked = '请先结束上一赛段';
   else if (!alive.size) blocked = '暂无可参与选组的队伍';
   else {
     const checked = all<{ team_id: number }>(`
       SELECT team_id FROM pitstop_results WHERE episode_id=? AND checkin_at IS NOT NULL
       UNION SELECT p.team_id FROM progress p JOIN legs l ON l.id=p.leg_id
         WHERE l.episode_id=? AND l.type='PS' AND p.completed_at IS NOT NULL`, source.id, source.id);
-    if (checked.filter(t => alive.has(t.team_id)).length !== alive.size) blocked = '仍有参赛队伍缺少第一天的签到成绩';
+    if (checked.filter(t => alive.has(t.team_id)).length !== alive.size) blocked = '仍有参赛队伍缺少上一赛段的签到成绩';
     else order = finalRanking(source.id, true).filter(id => alive.has(id));
   }
   const isOddPick = (index: number) => order.length % 2 === 1 && index === order.length - 1;
@@ -111,7 +125,7 @@ export function saveGroupChoice(episodeId: number, teamId: number, choice: unkno
   if (state.blocked) throw bad(state.blocked);
   const existing = state.picks.find(p => p.team_id === teamId);
   if (existing?.route_group === choice) return;
-  if (teamId !== state.next_team_id) throw bad('请按第一天排名顺序依次选组');
+  if (teamId !== state.next_team_id) throw bad('请按上一赛段排名依次选组');
   const odd = state.order.length % 2 === 1 && state.picks.length === state.order.length - 1;
   if (!odd && state.picks.filter(p => p.route_group === choice).length >= state.capacity) throw bad('该组已满，请选择另一组');
   run('INSERT INTO episode_groups(episode_id,team_id,route_group,pick_order,is_odd) VALUES (?,?,?,?,?)',

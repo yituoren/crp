@@ -4,6 +4,7 @@ import { all, get, run, tx, now, db } from '../db.js';
 import { adminOnly, type Env } from '../auth.js';
 import { audit, body, str, int, intParam, notify, bad, notFound } from '../util.js';
 import { seed } from '../seed.js';
+import { syncGroupPredecessors } from '../groupedEpisodes.js';
 
 /** Account management (list, disable, reset password, delete) is admin only; everyone else can only change their own password */
 const accountManager: MiddlewareHandler<Env> = adminOnly;
@@ -96,6 +97,7 @@ systemRoutes.post('/system/import', async (c) => {
         run(`INSERT INTO ${t}(${cols.join(',')}) VALUES (${cols.map(() => '?').join(',')})`, ...cols.map((k) => (row[k] === undefined ? null : row[k])));
       }
     }
+    for (const row of all('SELECT DISTINCT event_id FROM episodes WHERE grouped=1')) syncGroupPredecessors(row.event_id);
     db.exec('PRAGMA foreign_keys = ON');
   });
   seed(); // v1 backups have no events table: seed rebuilds event 1 from the old settings
