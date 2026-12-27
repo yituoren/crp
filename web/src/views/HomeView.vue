@@ -119,6 +119,13 @@ async function onImportFile(e: Event) {
 onMounted(() => {
   auth.leaveEvent();
   setUnauthorizedHandler(() => { auth.user = null; router.replace('/login'); });
+  try {
+    const notice = sessionStorage.getItem('crp.membershipNotice');
+    if (notice) {
+      sessionStorage.removeItem('crp.membershipNotice');
+      ui.alert(notice === 'removed' ? '你已被移出比赛' : '你尚未加入该比赛', '请在「全部比赛」中凭邀请码申请加入，等待主办审核。');
+    }
+  } catch { /* storage unavailable */ }
   load();
 });
 </script>

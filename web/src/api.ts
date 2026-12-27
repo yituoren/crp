@@ -12,6 +12,7 @@ interface Options {
 }
 
 let onUnauthorized: (() => void) | null = null;
+let onMembershipRequired: (() => void) | null = null;
 /** Hash of the current event. Every path except the global ones (/auth /events /users /system /files /health) gets the /events/<hash> prefix */
 let eventHash = '';
 export function setEventHash(h: string) { eventHash = h; }
@@ -25,6 +26,9 @@ export function apiPath(path: string): string {
 export function setUnauthorizedHandler(fn: () => void) {
   onUnauthorized = fn;
 }
+export function setMembershipRequiredHandler(fn: (() => void) | null) {
+  onMembershipRequired = fn;
+}
 /** Every response's Date header (server time, whole seconds) goes here, so the client clock offset stays corrected */
 let onServerDate: ((serverMs: number) => void) | null = null;
 export function setServerDateHandler(fn: (serverMs: number) => void) {
@@ -36,10 +40,12 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export async function api<T = any>(path: string, opts: Options = {}): Promise<T> {
   const { method = 'GET', body, form } = opts;
   const retries = opts.retries ?? (method === 'GET' ? 2 : 3);
+  // A retry must never be sent to a different event after navigation.
+  const url = apiPath(path);
   let lastErr: unknown;
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
-      const res = await fetch(apiPath(path), {
+      const res = await fetch(url, {
         method,
         credentials: 'same-origin',
         headers: body !== undefined ? { 'content-type': 'application/json' } : undefined,
@@ -51,6 +57,8 @@ export async function api<T = any>(path: string, opts: Options = {}): Promise<T>
       const data = isJson ? await res.json().catch(() => ({})) : await res.text();
       if (!res.ok) {
         if (res.status === 401) onUnauthorized?.();
+        if (res.status === 403 && data?.code === 'EVENT_MEMBERSHIP_REQUIRED' &&
+            eventHash && url.startsWith(`/api/events/${eventHash}/`)) onMembershipRequired?.();
         throw new ApiError((data && data.error) || `请求失败（${res.status}）`, res.status);
       }
       return data as T;

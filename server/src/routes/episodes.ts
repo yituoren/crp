@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { all, get, run, tx, now, UPLOAD_DIR, fromCents } from '../db.js';
 import { fromMiniProgram, checkAttachmentName, miniAttachmentMime, submitImage, expirePendingImages } from '../wxsec.js';
-import { hostOnly, canRecordProgress, canManageStationLeg, isAdminRole, isHostRole, parseLegIds, type Env, type EventRow } from '../auth.js';
+import { hostOnly, canRecordProgress, canManageStationLeg, isAdminRole, isHostRole, isMember, membershipRequired, parseLegIds, type Env, type EventRow } from '../auth.js';
 import { audit, body, str, int, intParam, notify, bad, notFound, forbidden, money, isoOrNull } from '../util.js';
 import { startEpisodeNow, departurePlan, previousEpisode, startBlockedReason, type EpisodeRow } from '../episodeStart.js';
 import { teamLabelMap } from './teams.js';
@@ -613,8 +613,7 @@ function removeAttachmentFiles(rows: { path: string }[]) {
 
 episodeRoutes.post('/legs/:id/attachments', async (c) => {
   const legId = intParam(c, 'id');
-  const leg = get('SELECT * FROM legs WHERE id = ?', legId);
-  if (!leg) throw notFound('环节不存在');
+  const leg = legInEvent(c, legId);
   const user = c.get('user');
   if (!canManageStationLeg(user, leg.episode_id, legId)) throw forbidden('只有主办或本站点人员可以上传附件');
   const form = await c.req.parseBody();
@@ -627,6 +626,9 @@ episodeRoutes.post('/legs/:id/attachments', async (c) => {
   const pending = mini && mime.startsWith('image/');
   const filename = file.name.slice(0, 200);
   const openid = mini ? await checkAttachmentName(filename, user.id, pending) : null;
+  // The upload and moderation checks can outlast a membership.
+  if (!isMember(user, c.get('event'))) return membershipRequired(c);
+  if (!canManageStationLeg(user, leg.episode_id, legId)) throw forbidden('只有主办或本站点人员可以上传附件');
   if (pending) expirePendingImages();
   const ext = path.extname(file.name).slice(0, 10);
   const stored = `${legId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}${ext}`;
@@ -655,6 +657,7 @@ episodeRoutes.delete('/attachments/:id', async (c) => {
   const id = intParam(c, 'id');
   const att = get('SELECT a.*, l.episode_id FROM attachments a JOIN legs l ON l.id = a.leg_id WHERE a.id = ?', id);
   if (!att) throw notFound('附件不存在');
+  episodeInEvent(c, att.episode_id);
   const user = c.get('user');
   if (!canManageStationLeg(user, att.episode_id, att.leg_id)) throw forbidden('无权删除该附件');
   removeAttachmentFiles([att as { path: string }]);
@@ -667,8 +670,11 @@ episodeRoutes.delete('/attachments/:id', async (c) => {
 export const fileRoutes = new Hono<Env>();
 fileRoutes.get('/files/:id', (c) => {
   const id = intParam(c, 'id');
-  const att = get('SELECT * FROM attachments WHERE id = ? AND wx_pending = 0', id);
+  const att = get(`SELECT a.*, e.id AS event_id, e.owner_id FROM attachments a
+    JOIN legs l ON l.id = a.leg_id JOIN episodes p ON p.id = l.episode_id JOIN events e ON e.id = p.event_id
+    WHERE a.id = ? AND a.wx_pending = 0`, id);
   if (!att) throw notFound('附件不存在');
+  if (!isMember(c.get('user'), { id: att.event_id, owner_id: att.owner_id })) return membershipRequired(c);
   const full = path.join(UPLOAD_DIR, att.path);
   if (!fs.existsSync(full)) throw notFound('文件已丢失');
   const data = fs.readFileSync(full);
@@ -676,7 +682,7 @@ fileRoutes.get('/files/:id', (c) => {
   return c.body(data, 200, {
     'Content-Type': att.mime,
     'Content-Length': String(data.length),
-    'Cache-Control': 'private, max-age=86400',
+    'Cache-Control': 'private, no-store',
     'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(att.filename)}`,
   });
 });

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { nextTick, onMounted, reactive, ref, watch } from 'vue';
-import { api, apiPath } from '@/api';
+import { api, apiPath, getEventHash } from '@/api';
+import type { User } from '@/types';
 import { useAuth } from '@/stores/auth';
 import { useRace } from '@/stores/race';
 import { useUi } from '@/stores/ui';
@@ -46,7 +47,28 @@ async function saveAll() {
 }
 
 // Members and hosts: the creator is a fixed host, others are set by hosts; admin is global and not managed here
-async function setRole(u: any, role: 'host' | 'crew') {
+const removing = ref<number | null>(null);
+const canManage = (u: User) => auth.isHost && u.role !== 'admin' && u.id !== auth.user?.id && u.id !== auth.event.ownerId;
+async function removeMember(u: User) {
+  if (!canManage(u) || u.role !== 'crew' || removing.value !== null) return;
+  const { hash, name } = auth.event;
+  const message = `将「${u.username}」移出「${name}」？\n\n系统会清除该成员在本场比赛的全部排班，保留已提交的记录。对方如需重新加入，须凭邀请码重新申请并通过主办审核。`;
+  if (!(await ui.confirm('移出比赛', message, { danger: true, okText: '确认移出' }))) return;
+  if (hash !== getEventHash() || !race.users.some(member => member.id === u.id && canManage(member) && member.role === 'crew')) {
+    ui.toast('成员信息已变更，请重新确认', 'info');
+    return;
+  }
+  removing.value = u.id;
+  try {
+    await api(`/members/${u.id}`, { method: 'DELETE', retries: 0 });
+    ui.toast(`已将「${u.username}」移出比赛`);
+  } catch (e) { ui.error(e); }
+  finally {
+    if (hash === getEventHash()) await Promise.all([race.loadUsers(), race.loadAssignments()]).catch(ui.error);
+    removing.value = null;
+  }
+}
+async function setRole(u: User, role: 'host' | 'crew') {
   const what = role === 'host' ? `把「${u.username}」设为本比赛主办？主办可以编辑赛段、排班、经费、罚时和设置。` : `取消「${u.username}」的主办身份？`;
   if (!(await ui.confirm(role === 'host' ? '设为主办' : '取消主办', what, { danger: role === 'crew' }))) return;
   try { await api(`/members/${u.id}`, { method: 'PUT', body: { role } }); await race.loadUsers(); ui.toast('已更新'); } catch (e) { ui.error(e); }
@@ -157,15 +179,18 @@ onMounted(() => { fill(); if (auth.isAdmin) loadAudit(); });
   <div v-if="tab === 'members'" class="card">
     <div class="card-header"><span>成员与主办</span></div>
     <div class="scroll-table">
-      <table class="table">
+      <table v-mobile-table class="table">
         <thead><tr><th>幕后ID</th><th class="c">本比赛身份</th><th class="c">操作</th></tr></thead>
         <tbody>
           <tr v-for="u in race.users" :key="u.id">
-            <td><strong>{{ u.username }}</strong><span v-if="u.id === auth.user?.id" class="text-xs text-gray">（我）</span></td>
+            <td class="wrap" style="overflow-wrap: anywhere"><span><strong>{{ u.username }}</strong><span v-if="u.id === auth.user?.id" class="text-xs text-gray">（我）</span></span></td>
             <td class="c"><span class="badge" :class="u.role === 'crew' ? 'badge-crew' : 'badge-host'">{{ roleText(u.role) }}</span></td>
             <td class="c">
-              <template v-if="u.role !== 'admin' && u.id !== auth.user?.id && u.id !== auth.event.ownerId">
-                <button v-if="u.role === 'crew'" class="btn btn-text btn-sm" @click="setRole(u, 'host')">设为主办</button>
+              <template v-if="canManage(u)">
+                <template v-if="u.role === 'crew'">
+                  <button class="btn btn-text btn-sm" :disabled="removing === u.id" @click="setRole(u, 'host')">设为主办</button>
+                  <button class="btn btn-text btn-text-danger btn-sm" :disabled="removing !== null" @click="removeMember(u)">{{ removing === u.id ? '移出中…' : '移出比赛' }}</button>
+                </template>
                 <button v-else class="btn btn-text btn-sm" @click="setRole(u, 'crew')">取消主办</button>
               </template>
               <span v-else class="text-xs text-gray">{{ u.role === 'admin' ? '管理员' : u.id === auth.event.ownerId ? '创建者' : '' }}</span>

@@ -44,7 +44,7 @@ export function roleIn(user: { id: number; username: string; role: string }, ev:
   return m?.role === 'host' ? 'host' : 'crew';
 }
 /** Membership check: only admins and the creator are in by default, everyone else joins with the invite code */
-export function isMember(user: { id: number; username: string; role: string }, ev: EventRow) {
+export function isMember(user: { id: number; role: string }, ev: Pick<EventRow, 'id' | 'owner_id'>) {
   if (user.role === 'admin') return true;
   if (ev.owner_id && ev.owner_id === user.id) return true;
   return !!get('SELECT 1 FROM event_members WHERE event_id = ? AND user_id = ?', ev.id, user.id);
@@ -54,12 +54,16 @@ export function joinEvent(userId: number, eventId: number, role: 'host' | 'crew'
   run('INSERT OR IGNORE INTO event_members(event_id, user_id, joined_at, role) VALUES (?,?,?,?)', eventId, userId, now(), role);
 }
 export const loadEvent = (hash: string) => get<EventRow>('SELECT * FROM events WHERE hash = ?', hash);
+export const membershipRequired = (c: Context<Env>) => c.json({
+  code: 'EVENT_MEMBERSHIP_REQUIRED',
+  error: '你还没有加入这个比赛，请先凭邀请码申请并等待主办审核',
+}, 403);
 /** Every route under /events/:hash: resolve the event, check membership, swap the user's role for the per-event role */
 export const eventContext: MiddlewareHandler<Env> = async (c, next) => {
   const ev = loadEvent(c.req.param('hash') ?? '');
   if (!ev) return c.json({ error: '比赛不存在' }, 404);
   const base = c.get('user');
-  if (!isMember(base, ev)) return c.json({ error: '你还没有加入这个比赛，请先凭邀请码申请并等待主办审核' }, 403);
+  if (!isMember(base, ev)) return membershipRequired(c);
   c.set('event', ev);
   c.set('user', { ...base, role: roleIn(base, ev) });
   await eventStore.run(ev, next);

@@ -1,11 +1,16 @@
 import { Hono } from 'hono';
 import { all, get, run, tx } from '../db.js';
-import { hostOnly, parseLegIds, type Env } from '../auth.js';
+import { hostOnly, isMember, parseLegIds, type Env, type EventRow } from '../auth.js';
 import { audit, body, int, intParam, notify, bad, notFound } from '../util.js';
 import { teamLabelMap } from './teams.js';
 import { episodeInEvent } from './episodes.js';
 
 export const assignmentRoutes = new Hono<Env>();
+
+function checkMember(event: EventRow, userId: number) {
+  const user = get<{ id: number; role: string }>('SELECT id, role FROM users WHERE id = ?', userId);
+  if (!user || !isMember(user, event)) throw bad('排班中有账号已不在本场比赛，请刷新后重试');
+}
 
 export function listAssignments(episodeId: number) {
   const labels = teamLabelMap();
@@ -43,6 +48,7 @@ assignmentRoutes.put('/episodes/:id/assignments', hostOnly, async (c) => {
     for (const it of items) {
       const userId = int(it.userId);
       if (!userId) continue;
+      checkMember(c.get('event'), userId);
       if (it.role === 'follow') {
         const teamId = int(it.teamId);
         if (!teamId || !get('SELECT 1 FROM teams WHERE id=? AND event_id=?', teamId, c.get('event').id)) throw bad('跟队必须选择本场比赛的队伍');
@@ -88,6 +94,7 @@ assignmentRoutes.post('/episodes/:id/assignments/copy-from/:from', hostOnly, (c)
     run('DELETE FROM assignments WHERE episode_id = ?', to);
     for (const r of rows) {
       // station legs belong to the source episode, so follows and live roles are copied while stations become plain crew
+      if (r.role === 'follow' || r.role === 'live') checkMember(c.get('event'), r.user_id);
       if (r.role === 'follow') run('INSERT INTO assignments(episode_id, user_id, role, team_id, leg_id) VALUES (?,?,?,?,NULL)', to, r.user_id, 'follow', r.team_id);
       if (r.role === 'live') run('INSERT INTO assignments(episode_id, user_id, role, team_id, leg_id) VALUES (?,?,?,NULL,NULL)', to, r.user_id, 'live');
     }

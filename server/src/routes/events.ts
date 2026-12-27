@@ -188,13 +188,12 @@ eventInfoRoutes.put('/shop/items', hostOnly, async (c) => {
 eventInfoRoutes.get('/members', (c) => {
   const ev = c.get('event');
   const users = all<{ id: number; username: string; displayName: string; role: string; disabled: number }>('SELECT id, username, display_name AS displayName, role, disabled FROM users ORDER BY username')
-    .filter((u) => u.role === 'admin' || (ev.owner_id && ev.owner_id === u.id) || get('SELECT 1 FROM event_members WHERE event_id = ? AND user_id = ?', ev.id, u.id))
+    .filter((u) => isMember(u, ev))
     .map((u) => ({ ...u, role: roleIn(u, ev) }))
     .sort((a, b) => (a.role === b.role ? a.username.localeCompare(b.username) : a.role === 'admin' ? -1 : b.role === 'admin' ? 1 : a.role === 'host' ? -1 : 1));
   return c.json({ users });
 });
 
-/** Grant / revoke host: hosts may do it; admins and the creator are fixed, and nobody changes themselves */
 /** Join requests awaiting review */
 eventInfoRoutes.get('/join-requests', hostOnly, (c) => {
   const ev = c.get('event');
@@ -222,6 +221,7 @@ function decideRequest(c: any, status: 'approved' | 'rejected') {
 eventInfoRoutes.post('/join-requests/:id/approve', hostOnly, (c) => decideRequest(c, 'approved'));
 eventInfoRoutes.post('/join-requests/:id/reject', hostOnly, (c) => decideRequest(c, 'rejected'));
 
+/** Grant / revoke host: admins and the creator are fixed, and nobody changes themselves. */
 eventInfoRoutes.put('/members/:userId', hostOnly, async (c) => {
   const ev = c.get('event');
   const me = c.get('user');
@@ -238,6 +238,35 @@ eventInfoRoutes.put('/members/:userId', hostOnly, async (c) => {
   run('UPDATE event_members SET role = ? WHERE event_id = ? AND user_id = ?', role, ev.id, userId);
   audit(me, role === 'host' ? 'set_host' : 'unset_host', 'event_member', userId, undefined, { username: target.username, role });
   notify('admin');
+  return c.json({ ok: true });
+});
+
+/** Remove only this event's crew membership. Rejoining requires a fresh application and approval. */
+eventInfoRoutes.delete('/members/:userId', hostOnly, (c) => {
+  const ev = c.get('event');
+  const me = c.get('user');
+  const userId = intParam(c, 'userId');
+  if (userId === me.id) throw bad('不能移出自己');
+  tx(() => {
+    const member = get(`SELECT u.username, u.role AS global_role, m.role, m.joined_at
+      FROM event_members m JOIN users u ON u.id = m.user_id
+      WHERE m.event_id = ? AND m.user_id = ?`, ev.id, userId);
+    if (!member) throw notFound('该账号不在本场比赛中');
+    if (ev.owner_id === userId || member.global_role === 'admin' || member.role !== 'crew') {
+      throw bad('仅可移出本场比赛的幕后，不能移出主办或管理员');
+    }
+    const schedules = run(`DELETE FROM assignments WHERE user_id = ?
+      AND episode_id IN (SELECT id FROM episodes WHERE event_id = ?)`, userId, ev.id);
+    // A stale request must neither block a new application nor allow a later one-click readmission.
+    run(`UPDATE event_join_requests SET status = 'rejected', decided_at = ?, decided_by = ?
+      WHERE event_id = ? AND user_id = ? AND status = 'pending'`, now(), me.id, ev.id, userId);
+    run('DELETE FROM event_members WHERE event_id = ? AND user_id = ?', ev.id, userId);
+    audit(me, 'remove_member', 'event_member', userId, {
+      username: member.username, role: member.role, joinedAt: member.joined_at, assignments: Number(schedules.changes),
+    });
+  });
+  notify('admin');
+  notify('assignments');
   return c.json({ ok: true });
 });
 

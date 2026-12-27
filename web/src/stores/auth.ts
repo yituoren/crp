@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
-import { api, setEventHash, setServerDateHandler } from '@/api';
+import { api, getEventHash, setEventHash, setServerDateHandler } from '@/api';
 import type { EventInfo, User } from '@/types';
 import { setMoneyMode } from '@/utils/money';
 
@@ -45,6 +45,7 @@ export const useAuth = defineStore('auth', () => {
   async function loadEvent(hash: string) {
     setEventHash(hash);
     const d = await api('/info');
+    if (getEventHash() !== hash) return false;
     event.value = d.event;
     setMoneyMode(d.event?.currencyMode === 'coin' ? 'coin' : 'yuan');
     return (d.event.webBundle ?? '/') !== import.meta.env.BASE_URL;

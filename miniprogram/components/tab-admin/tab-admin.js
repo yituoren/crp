@@ -99,6 +99,26 @@ Component({
       if (!(await confirm(role === 'host' ? '设为主办' : '取消主办', what, { danger: role === 'crew' }))) return;
       try { await api(`/members/${u.id}`, { method: 'PUT', body: { role } }); await race.loadUsers(); toast('已更新'); } catch (err) { toast(err.message); }
     },
+    async removeMember(e) {
+      const u = this.data.members.find((x) => x.id === e.currentTarget.dataset.id);
+      if (this.removing || !auth.isHost || !u || u.fixed || u.role !== 'crew') return;
+      const event = auth.event;
+      this.removing = true;
+      try {
+        const message = `将「${u.username}」移出「${event.name}」？本场比赛的排班将清除，已有操作记录保留。对方需凭邀请码重新申请，经主办审核通过后才能加入。`;
+        if (!(await confirm('移出比赛', message, { danger: true, okText: '移出' }))) return;
+        if (event.hash !== auth.event.hash || !auth.isHost) return;
+        if (!race.users.some((x) => x.id === u.id && x.role === 'crew')) { toast('成员身份已变化，请重新确认'); return; }
+        await api(`/members/${u.id}`, { method: 'DELETE', retries: 0 });
+        try {
+          await Promise.all([race.loadUsers(), race.loadAssignments()]);
+          toast('已移出比赛');
+        } catch (err) { toast('已移出，请重新进入比赛刷新名单'); }
+      } catch (err) {
+        toast(err.message);
+        if (auth.event.hash === event.hash) await race.loadUsers().catch(() => {});
+      } finally { this.removing = false; }
+    },
     // join requests submitted with the invite code; approved users become crew
     async loadRequests() {
       if (this.data.tab !== 'members') return;

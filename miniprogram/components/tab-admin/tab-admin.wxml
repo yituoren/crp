@@ -54,6 +54,7 @@
       <view class="lc-f"><text class="lc-k">本比赛身份</text><text class="badge {{item.badge}}">{{item.roleText}}</text></view>
       <view wx:if="{{!item.fixed}}" class="lc-f actions">
         <view class="lc-btn {{item.role === 'crew' ? '' : 'danger'}}" data-id="{{item.id}}" bindtap="setRole">{{item.role === 'crew' ? '设为主办' : '取消主办'}}</view>
+        <view wx:if="{{isHost && item.role === 'crew'}}" class="lc-btn danger" data-id="{{item.id}}" bindtap="removeMember">移出比赛</view>
       </view>
       <view wx:elif="{{item.note}}" class="lc-f actions"><text class="text-xs text-gray">{{item.note}}，不可更改</text></view>
     </view>

@@ -5,7 +5,7 @@ import { useAuth } from '@/stores/auth';
 import { useRace } from '@/stores/race';
 import { useUi } from '@/stores/ui';
 import { connectRealtime, disconnectRealtime } from '@/realtime';
-import { setUnauthorizedHandler } from '@/api';
+import { getEventHash, setMembershipRequiredHandler, setUnauthorizedHandler } from '@/api';
 import TeamPositions from './TeamPositions.vue';
 import AccountMenu from './AccountMenu.vue';
 import { ref, computed } from 'vue';
@@ -16,16 +16,31 @@ const ui = useUi();
 const router = useRouter();
 const route = useRoute();
 const hash = computed(() => String(route.params.hash ?? ''));
+function membershipRequired() {
+  if (!hash.value || hash.value !== getEventHash()) return;
+  const removed = auth.event.hash === hash.value;
+  disconnectRealtime();
+  auth.leaveEvent();
+  race.reset();
+  // An event-specific client can no longer load its chunks. Return through the ordinary homepage.
+  try { sessionStorage.setItem('crp.membershipNotice', removed ? 'removed' : 'required'); } catch { /* storage unavailable */ }
+  window.location.replace('/');
+}
 /** Enter / switch event: load the event info, then its data */
 async function enterEvent() {
+  const target = hash.value;
   race.reset();
   try {
-    if (await auth.loadEvent(hash.value)) {
+    const reload = await auth.loadEvent(target);
+    if (target !== hash.value || target !== getEventHash()) return;
+    if (reload) {
       window.location.reload();
       return;
     }
     await race.loadAll();
+    if (target === hash.value && target === getEventHash()) connectRealtime();
   } catch (e) {
+    if (target !== hash.value || target !== getEventHash()) return;
     ui.error(e);
     router.replace('/');
   }
@@ -63,13 +78,14 @@ function onLayoutChange() {
 
 onMounted(async () => {
   setUnauthorizedHandler(() => { auth.user = null; router.replace('/login'); });
+  setMembershipRequiredHandler(membershipRequired);
   narrowQuery.addEventListener('change', onLayoutChange);
   window.addEventListener('resize', onLayoutChange);
   await enterEvent();
-  connectRealtime();
 });
 watch(hash, (h, prev) => { if (h && prev && h !== prev) enterEvent(); });
 onUnmounted(() => {
+  setMembershipRequiredHandler(null);
   disconnectRealtime();
   narrowQuery.removeEventListener('change', onLayoutChange);
   window.removeEventListener('resize', onLayoutChange);

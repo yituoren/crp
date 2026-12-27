@@ -22,7 +22,7 @@
   <tab-teams wx:if="{{current === 'teams'}}" />
   <tab-episodes wx:if="{{current === 'episodes'}}" />
   <tab-schedule wx:if="{{current === 'schedule'}}" />
-  <tab-admin wx:if="{{current === 'admin'}}" bind:event="onEventSaved" bind:deleting="onDeleting" />
+  <tab-admin wx:if="{{isHost && current === 'admin'}}" bind:event="onEventSaved" bind:deleting="onDeleting" />
 </view>
 
 <view wx:if="{{!live}}" class="m-nav">

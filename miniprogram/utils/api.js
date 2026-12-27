@@ -4,8 +4,8 @@ const clock = require('./clock');
 
 const TOKEN_KEY = 'crp.token';
 let token = wx.getStorageSync(TOKEN_KEY) || '';
-/** Hash of the current event: every path except the global ones gets the /events/<hash> prefix */
-let eventHash = '';
+// Capture a fresh context on entry so a late response cannot affect a different visit.
+let currentEvent = null;
 const GLOBAL_PREFIXES = ['/auth', '/events', '/users', '/system', '/files', '/health'];
 
 class ApiError extends Error {
@@ -17,14 +17,15 @@ function setToken(t) {
   if (token) wx.setStorageSync(TOKEN_KEY, token); else wx.removeStorageSync(TOKEN_KEY);
 }
 const hasToken = () => !!token;
-function setEventHash(h) { eventHash = h || ''; }
-const getEventHash = () => eventHash;
+function setEventHash(hash, onMembershipRequired) { currentEvent = hash ? { hash, onMembershipRequired } : null; }
+const getEventHash = () => currentEvent ? currentEvent.hash : '';
 
-function apiPath(path) {
-  if (GLOBAL_PREFIXES.some((p) => path === p || path.startsWith(p + '/') || path.startsWith(p + '?'))) return '/api' + path;
-  if (!eventHash) throw new ApiError('尚未进入比赛', 0);
-  return `/api/events/${eventHash}${path}`;
+function eventFor(path) {
+  if (GLOBAL_PREFIXES.some((p) => path === p || path.startsWith(p + '/') || path.startsWith(p + '?'))) return null;
+  if (!currentEvent) throw new ApiError('尚未进入比赛', 0);
+  return currentEvent;
 }
+const apiPath = (path, event = eventFor(path)) => event ? `/api/events/${event.hash}${path}` : '/api' + path;
 
 /** Signed out (expired or revoked token): the app sends the user to sign in again */
 let onUnauthorized = null;
@@ -53,8 +54,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function api(path, opts = {}) {
   const method = opts.method || 'GET';
   const retries = opts.retries !== undefined ? opts.retries : method === 'GET' ? 2 : 3;
-  const url = BASE + apiPath(path);
+  const event = eventFor(path);
+  const url = BASE + apiPath(path, event);
   for (let attempt = 0; attempt <= retries; attempt++) {
+    if (event && event !== currentEvent) throw new ApiError('已退出比赛', 0);
     let res;
     try {
       res = await send(method, url, opts.body);
@@ -63,10 +66,14 @@ async function api(path, opts = {}) {
       if (attempt < retries) { await sleep(500 * (attempt + 1)); continue; }
       throw new ApiError('网络连接失败，请检查网络后重试', 0);
     }
+    if (event && event !== currentEvent) throw new ApiError('已退出比赛', 0);
     const date = Date.parse((res.header && (res.header.Date || res.header.date)) || '');
     if (!isNaN(date)) clock.correct(date, false);
     if (res.statusCode >= 200 && res.statusCode < 300) return res.data;
     if (res.statusCode === 401 && token) { setToken(''); if (onUnauthorized) onUnauthorized(); }
+    if (res.statusCode === 403 && res.data && res.data.code === 'EVENT_MEMBERSHIP_REQUIRED' && event && event.onMembershipRequired) {
+      event.onMembershipRequired();
+    }
     throw new ApiError((res.data && res.data.error) || `请求失败（${res.statusCode}）`, res.statusCode);
   }
   throw new ApiError('网络连接失败，请检查网络后重试', 0);

@@ -357,7 +357,7 @@ race.selectEpisode = (id) => {
   race.currentEpisodeId = id;
   wx.setStorageSync(epKey(), id);
   changed();
-  if (race.loaded) race.loadEpisodeScoped();
+  if (race.loaded) race.loadEpisodeScoped().catch(() => {});
 };
 let episodeRequest = 0;
 let lastAppliedEpisode = 0;
@@ -380,7 +380,15 @@ race.loadEpisodes = async () => {
 };
 race.loadTeams = async () => { race.teams = (await api('/teams')).teams; changed(); };
 race.loadUsers = async () => { race.users = (await api('/members')).users; changed(); };
-race.loadShopItems = async () => { try { race.shopItems = (await api('/shop/items')).items; } catch (e) { race.shopItems = []; } changed(); };
+race.loadShopItems = async () => {
+  const event = auth.event;
+  try { race.shopItems = (await api('/shop/items')).items; }
+  catch (e) {
+    if (event !== auth.event) return;
+    race.shopItems = [];
+  }
+  changed();
+};
 race.loadAnnouncements = async () => {
   const d = await api('/announcements');
   race.announcements = d.announcements;
@@ -422,7 +430,7 @@ race.loadAll = async () => {
 race.reset = () => {
   lastAppliedEpisode = ++episodeRequest;
   lastAppliedProgress = ++progressRequest;
-  Object.assign(race, { loaded: false, episodes: [], teams: [], users: [], announcements: [], assignments: [], progress: [], dtDuels: [], duelQueues: [], effects: [], penalties: [], pitstop: [], ledger: [], itemLog: [], cutoffUses: [], lastReadId: 0 });
+  Object.assign(race, { loaded: false, episodes: [], teams: [], users: [], announcements: [], shopItems: [], assignments: [], progress: [], dtDuels: [], duelQueues: [], effects: [], penalties: [], pitstop: [], ledger: [], itemLog: [], cutoffUses: [], lastReadId: 0 });
   race.currentEpisodeId = Number(wx.getStorageSync(epKey()) || 0);
   rebuild();
 };

@@ -31,15 +31,18 @@ Page({
 
   onLoad(q) {
     this.hash = q.hash;
-    setEventHash(this.hash);
+    setEventHash(this.hash, () => this.leaveRemovedEvent());
     setUnauthorizedHandler(() => wx.reLaunch({ url: '/pages/login/login' }));
     this.off = race.subscribe(() => this.render());
     this.onInvalidate = (m) => {
-      if (!race.loaded) return;
       if (m.scope === 'admin') this.refreshEvent().catch(() => {});
+      if (!race.loaded) return;
       race.invalidate(m.scope, m.episodeId).catch(() => {});
     };
     this.onReconnect = () => { if (race.loaded) Promise.all([this.refreshEvent(), race.loadAll()]).catch(() => {}); };
+    // A removal notice can be missed while suspended, including when a leg page is on top.
+    this.onResume = () => { if (race.loaded) this.refreshEvent().catch(() => {}); };
+    wx.onAppShow(this.onResume);
     realtime.on('invalidate', this.onInvalidate);
     realtime.on('connect', this.onReconnect);
     // the event was deleted by a host: leave it (unless this page is deleting it itself)
@@ -55,12 +58,30 @@ Page({
     this.enter();
   },
   onUnload() {
+    this.exited = true;
+    wx.offAppShow(this.onResume);
     this.off && this.off();
     realtime.off('invalidate', this.onInvalidate);
     realtime.off('connect', this.onReconnect);
     realtime.off('event-deleted', this.onDeleted);
     realtime.disconnect();
     setEventHash('');
+  },
+
+  leaveRemovedEvent() {
+    if (this.exited) return;
+    this.exited = true;
+    setEventHash('');
+    getApp().globalData.event = null;
+    race.reset();
+    this.setData({ event: null, isHost: false, loading: true, drawer: false, popups: [] });
+    wx.reLaunch({
+      url: '/pages/home/home',
+      success: () => wx.showModal({
+        title: '你已不在本场比赛中', showCancel: false,
+        content: '如需重新加入，请在「全部比赛」中选择该比赛，凭邀请码申请并等待主办审核。',
+      }),
+    });
   },
 
   async enter() {
@@ -70,9 +91,11 @@ Page({
       setMoneyMode(d.event.currencyMode);
       race.reset();
       this.setData({ event: d.event, isHost: auth.isHost });
+      if (this.data.current === 'admin' && !auth.isHost) this.setTab('today');
       await race.loadAll();
       this.setData({ loading: false });
     } catch (e) {
+      if (this.exited) return;
       wx.showToast({ title: e.message, icon: 'none' });
       setTimeout(() => wx.navigateBack({ fail: () => wx.reLaunch({ url: '/pages/home/home' }) }), 1200);
     }
@@ -116,6 +139,7 @@ Page({
     getApp().globalData.event = ev;
     setMoneyMode(ev.currencyMode);
     this.setData({ event: ev, isHost: auth.isHost });
+    if (this.data.current === 'admin' && !auth.isHost) this.setTab('today');
   },
   onDeleting() { this.selfDeleting = true; },
   account() { this.setData({ drawer: false }); wx.navigateTo({ url: '/pages/account/account' }); },

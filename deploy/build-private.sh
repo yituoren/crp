@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build two independent clients. Only the public base plus the generic bundle switch goes in public/.
+# Build two independent clients. Only shared pages and the bundle switch overlay the public base.
 # Usage: bash deploy/build-private.sh /absolute/path/to/new-release
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -11,7 +11,8 @@ source_dir=$(cd "$source_dir" && pwd -P)
 trap 'rm -rf "$source_dir"' EXIT
 git archive "$public_base" web docs/user-manual.md | tar -x -C "$source_dir"
 ln -s "$PWD/node_modules" "$source_dir/node_modules"
-for file in stores/auth.ts components/AppLayout.vue views/AdminView.vue router.ts; do
+cp docs/user-manual.md "$source_dir/docs/user-manual.md"
+for file in stores/auth.ts components/AppLayout.vue views/AdminView.vue views/HomeView.vue api.ts router.ts; do
   cp "web/src/$file" "$source_dir/web/src/$file"
 done
 mkdir -p "$release"
