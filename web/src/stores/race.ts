@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue';
 import { api } from '@/api';
 import { useAuth } from './auth';
 import { useUi } from './ui';
-import { legName, hasDuelQueue, requiresDuelResult, type Leg, type DtDuel, type DuelQueue, type ShopItem, type CutoffUse, type TwistEffect, type Cutoff, type Announcement, type Assignment, type Episode, type LedgerEntry, type Penalty, type PitstopRow, type Progress, type Team, type User, type ItemLogEntry } from '@/types';
+import { legName, hasDuelQueue, requiresDuelResult, type Leg, type DtDuel, type DuelQueue, type ShopItem, type CutoffUse, type TwistEffect, type Cutoff, type Announcement, type Assignment, type Episode, type LedgerEntry, type Penalty, type PitstopRow, type Progress, type TrProgress, type Team, type User, type ItemLogEntry } from '@/types';
 
 
 export const useRace = defineStore('race', () => {
@@ -16,6 +16,7 @@ export const useRace = defineStore('race', () => {
   const currentEpisodeId = ref<number>(0);
   const assignments = ref<Assignment[]>([]);
   const progress = ref<Progress[]>([]);
+  const trProgress = ref<TrProgress[]>([]);
   const penalties = ref<Penalty[]>([]);
   const pitstop = ref<PitstopRow[]>([]);
   const ledger = ref<LedgerEntry[]>([]);
@@ -148,6 +149,9 @@ export const useRace = defineStore('race', () => {
 
   function progressOf(teamId: number, legId: number) {
     return progress.value.find((p) => p.team_id === teamId && p.leg_id === legId) ?? null;
+  }
+  function trProgressOf(teamId: number, taskId: number) {
+    return trProgress.value.find((p) => p.team_id === teamId && p.task_id === taskId) ?? null;
   }
 
   // Episode status locks: admins ignore status, so both are always false for them
@@ -285,7 +289,7 @@ export const useRace = defineStore('race', () => {
     return null;
   }
   /** Order check matching the server: returns why recording is blocked, null when allowed */
-  const MANDATORY_TYPES = new Set(['SL', 'RI', 'TI', 'DT', 'RB', 'Union', 'Shuffle', 'Trap', 'PS']);
+  const MANDATORY_TYPES = new Set(['SL', 'RI', 'TI', 'DT', 'RB', 'Union', 'Shuffle', 'Trap', 'TR', 'PS']);
   function blockReason(teamId: number, legId: number): string | null {
     const ep = currentEpisode.value;
     if (!ep) return null;
@@ -380,7 +384,10 @@ export const useRace = defineStore('race', () => {
   }
   async function loadAssignments() {
     if (!currentEpisode.value) return;
-    assignments.value = (await api(`/episodes/${currentEpisode.value.id}/assignments`)).assignments;
+    const id = currentEpisode.value.id;
+    const d = await api(`/episodes/${id}/assignments`);
+    if (currentEpisode.value?.id !== id) return;
+    assignments.value = d.assignments;
   }
   let progressRequest = 0;
   let lastAppliedProgress = 0;
@@ -391,13 +398,14 @@ export const useRace = defineStore('race', () => {
     const d = await api(`/episodes/${id}/progress`);
     if (currentEpisode.value?.id !== id || request < lastAppliedProgress) return;
     lastAppliedProgress = request;
-    dtDuels.value = d.dtDuels ?? []; duelQueues.value = d.duelQueues ?? [];
+    dtDuels.value = d.dtDuels ?? []; duelQueues.value = d.duelQueues ?? []; trProgress.value = d.trProgress ?? [];
     progress.value = d.progress; penalties.value = d.penalties; pitstop.value = d.pitstop; cutoffUses.value = d.cutoffUses ?? []; effects.value = d.effects ?? [];
   }
   async function loadLedger() {
     if (!currentEpisode.value) return;
     const id = currentEpisode.value.id;
     const [l, i] = await Promise.all([api(`/ledger?episodeId=${id}`), api(`/item-log?episodeId=${id}`)]);
+    if (currentEpisode.value?.id !== id) return;
     ledger.value = l.ledger; itemLog.value = i.items;
   }
   const loadItemLog = loadLedger;
@@ -415,16 +423,35 @@ export const useRace = defineStore('race', () => {
     lastAppliedEpisode = ++episodeRequest;
     loaded.value = false;
     episodes.value = []; teams.value = []; users.value = []; announcements.value = [];
-    assignments.value = []; progress.value = []; dtDuels.value = []; duelQueues.value = []; effects.value = []; penalties.value = []; pitstop.value = []; ledger.value = [];
+    assignments.value = []; progress.value = []; trProgress.value = []; dtDuels.value = []; duelQueues.value = []; effects.value = []; penalties.value = []; pitstop.value = []; ledger.value = [];
     lastReadId.value = 0;
     currentEpisodeId.value = Number(localStorage.getItem(epKey()) ?? 0) || 0;
   }
 
   function selectEpisode(id: number) {
+    if (id === currentEpisodeId.value) return;
+    // Do not let records from the previous episode remain visible while the
+    // new episode is loading. Besides being confusing in the matrix, stale
+    // pit-stop rows could otherwise be exported under the new episode title.
+    lastAppliedProgress = ++progressRequest;
+    assignments.value = [];
+    progress.value = [];
+    trProgress.value = [];
+    penalties.value = [];
+    pitstop.value = [];
+    ledger.value = [];
+    itemLog.value = [];
+    cutoffUses.value = [];
+    effects.value = [];
+    dtDuels.value = [];
+    duelQueues.value = [];
     currentEpisodeId.value = id;
     localStorage.setItem(epKey(), String(id));
   }
-  watch(currentEpisodeId, () => { if (loaded.value) loadEpisodeScoped(); });
+  watch(currentEpisodeId, () => {
+    if (!loaded.value) return;
+    loadEpisodeScoped().catch((e) => useUi().error(e));
+  });
 
   /** Live invalidation notice */
   async function invalidate(scope: string, episodeId: number | null) {
@@ -447,8 +474,8 @@ export const useRace = defineStore('race', () => {
   }
 
   return {
-    episodes, teams, users, announcements, shopItems, loadShopItems, unreadAnnouncements, markAnnouncementsRead, popupAnnouncements, dismissPopup, effects, effectsOn, effectOn, uturnOn, answerTwist, waitingUntil, waitLabel, statusIn, stoppedLabel, taskStart, startDelayed, legPenalty, currentEpisodeId, currentEpisode, assignments, progress, dtDuels, duelQueues, duelState, penalties, pitstop, ledger, loaded,
-    routeGroups, teamLegs, onRoute, sameRoute, teamsForLeg, aliveTeams, myAssignment, teamById, legById, lastEpisodeId, isLastEpisode, progressOf, isLocked, teamLocked, lockReason, structureEditable, cutoffUses, cutoffUseCount, cutoffReadyAt, parentOf, branchOf, branchLocked, canRecord, canEdit, canAdjustCurrency, canAdjustCurrencyFor, currencyLegIds, canManagePenalty, canManagePenaltyFor, canRevert, canEliminate, episodePending, episodeFinished, canUploadTo, blockReason, extraMissing, memberOptions,
+    episodes, teams, users, announcements, shopItems, loadShopItems, unreadAnnouncements, markAnnouncementsRead, popupAnnouncements, dismissPopup, effects, effectsOn, effectOn, uturnOn, answerTwist, waitingUntil, waitLabel, statusIn, stoppedLabel, taskStart, startDelayed, legPenalty, currentEpisodeId, currentEpisode, assignments, progress, trProgress, dtDuels, duelQueues, duelState, penalties, pitstop, ledger, loaded,
+    routeGroups, teamLegs, onRoute, sameRoute, teamsForLeg, aliveTeams, myAssignment, teamById, legById, lastEpisodeId, isLastEpisode, progressOf, trProgressOf, isLocked, teamLocked, lockReason, structureEditable, cutoffUses, cutoffUseCount, cutoffReadyAt, parentOf, branchOf, branchLocked, canRecord, canEdit, canAdjustCurrency, canAdjustCurrencyFor, currencyLegIds, canManagePenalty, canManagePenaltyFor, canRevert, canEliminate, episodePending, episodeFinished, canUploadTo, blockReason, extraMissing, memberOptions,
     loadAll, reset, loadEpisodes, loadTeams, loadUsers, loadAnnouncements, loadAssignments, loadProgress, loadLedger, loadItemLog, itemLog, selectEpisode, invalidate,
   };
 });

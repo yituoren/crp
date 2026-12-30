@@ -57,9 +57,26 @@ CREATE TABLE IF NOT EXISTS legs (
   detour_a TEXT NOT NULL DEFAULT '',
   detour_b TEXT NOT NULL DEFAULT '',
   needs_staff INTEGER NOT NULL DEFAULT 1,      -- whether station crew is needed
-  record_mode TEXT NOT NULL DEFAULT 'full'     -- none | single | full
+  record_mode TEXT NOT NULL DEFAULT 'full',     -- none | single | full
+  tr_required_count INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_legs_ep ON legs(episode_id, sort);
+CREATE TABLE IF NOT EXISTS tr_tasks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  leg_id INTEGER NOT NULL REFERENCES legs(id) ON DELETE CASCADE,
+  sort INTEGER NOT NULL DEFAULT 0,
+  type TEXT NOT NULL DEFAULT 'TI',
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  address TEXT NOT NULL DEFAULT '',
+  map_url TEXT NOT NULL DEFAULT '',
+  clue_text TEXT NOT NULL DEFAULT '',
+  judge_criteria TEXT NOT NULL DEFAULT '',
+  needs_staff INTEGER NOT NULL DEFAULT 1,
+  record_mode TEXT NOT NULL DEFAULT 'full'
+);
+CREATE INDEX IF NOT EXISTS idx_tr_tasks_leg ON tr_tasks(leg_id, sort, id);
+
 CREATE TABLE IF NOT EXISTS attachments (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   leg_id INTEGER NOT NULL REFERENCES legs(id) ON DELETE CASCADE,
@@ -105,6 +122,19 @@ CREATE TABLE IF NOT EXISTS progress (
   updated_at TEXT NOT NULL,
   UNIQUE(episode_id, team_id, leg_id)
 );
+CREATE TABLE IF NOT EXISTS tr_task_progress (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  episode_id INTEGER NOT NULL REFERENCES episodes(id) ON DELETE CASCADE,
+  team_id INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+  task_id INTEGER NOT NULL REFERENCES tr_tasks(id) ON DELETE CASCADE,
+  arrived_at TEXT,
+  completed_at TEXT,
+  note TEXT NOT NULL DEFAULT '',
+  recorded_by INTEGER,
+  updated_at TEXT NOT NULL,
+  UNIQUE(episode_id, team_id, task_id)
+);
+CREATE INDEX IF NOT EXISTS idx_tr_task_progress ON tr_task_progress(episode_id, team_id, task_id);
 CREATE TABLE IF NOT EXISTS penalties (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   episode_id INTEGER NOT NULL REFERENCES episodes(id) ON DELETE CASCADE,
@@ -332,6 +362,7 @@ ensureColumn('currency_ledger', 'item_name', 'TEXT');
 ensureColumn('currency_ledger', 'debt_of', 'INTEGER');
 ensureColumn('currency_ledger', 'penalty_id', 'INTEGER');
 ensureColumn('legs', 'shop_open', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('legs', 'tr_required_count', 'INTEGER NOT NULL DEFAULT 0');
 // Optional team short name: shown instead of the member list wherever the team is named (the standings table keeps the full label)
 ensureColumn('teams', 'short_name', "TEXT NOT NULL DEFAULT ''");
 // Shop stock per leg: legs opened before stock lists existed sold every event item without limit; keep that, then shop_open mirrors "has stock rows"

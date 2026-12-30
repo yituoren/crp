@@ -17,7 +17,7 @@ export const progressRoutes = new Hono<Env>();
 progressRoutes.route('/', dtDuelRoutes);
 
 /** Only these leg types are mandatory for every team; Fast Forward / Speed Bump / U-Turn / Yield / Face Off affect some teams only */
-const MANDATORY_TYPES = new Set(['SL', 'RI', 'TI', 'DT', 'RB', 'Union', 'Shuffle', 'Trap', 'PS']);
+const MANDATORY_TYPES = new Set(['SL', 'RI', 'TI', 'DT', 'RB', 'Union', 'Shuffle', 'Trap', 'TR', 'PS']);
 
 /**
  * Check that every mandatory leg before this one is completed before the team records here.
@@ -119,9 +119,8 @@ progressRoutes.delete('/cutoff-uses/:id', hostOnly, (c) => {
   return c.json({ ok: true });
 });
 
-export function listProgress(episodeId: number) {
-  return all('SELECT * FROM progress WHERE episode_id = ? ORDER BY id', episodeId);
-}
+export function listProgress(episodeId: number) { return all('SELECT * FROM progress WHERE episode_id = ? ORDER BY id', episodeId); }
+export function listTrTaskProgress(episodeId: number) { return all('SELECT p.*, t.leg_id, t.sort AS task_sort, t.name AS task_name FROM tr_task_progress p JOIN tr_tasks t ON t.id=p.task_id WHERE p.episode_id=? ORDER BY t.leg_id, t.sort, t.id, p.team_id', episodeId); }
 export function listPenalties(episodeId: number) {
   const labels = teamLabelMap();
   return all(
@@ -135,7 +134,7 @@ export function listPenalties(episodeId: number) {
 progressRoutes.get('/episodes/:id/progress', (c) => {
   const episodeId = intParam(c, 'id');
   episodeInEvent(c, episodeId);
-  return c.json({ progress: listProgress(episodeId), penalties: listPenalties(episodeId), pitstop: pitstopRows(episodeId), cutoffUses: listCutoffUses(episodeId), effects: effectsFor(episodeId), dtDuels: listDtDuels(episodeId), duelQueues: listDuelQueues(episodeId) });
+  return c.json({ progress: listProgress(episodeId), trProgress: listTrTaskProgress(episodeId), penalties: listPenalties(episodeId), pitstop: pitstopRows(episodeId), cutoffUses: listCutoffUses(episodeId), effects: effectsFor(episodeId), dtDuels: listDtDuels(episodeId), duelQueues: listDuelQueues(episodeId) });
 });
 
 /** Twist effects of the episode, each with the answers its target can still give (shield / reflect) */
@@ -161,6 +160,58 @@ progressRoutes.post('/effects/:id/answer', async (c) => {
  * Record an action. action:
  *  arrive | complete | undo_arrive | undo_complete | detour | roadblock | ff | note
  */
+async function recordTrTask(c: any, b: any, user: any, episodeId: number, teamId: number, legId: number, action: string) {
+  const leg = get<any>("SELECT * FROM legs WHERE id=? AND episode_id=? AND type='TR'", legId, episodeId);
+  if (!leg) return false;
+  const taskId = int(b.taskId ?? b.trTaskId, 0);
+  if (!taskId) throw bad('巡回记录缺少子任务');
+  const task = get<any>("SELECT * FROM tr_tasks WHERE id=? AND leg_id=? AND type='TI'", taskId, legId);
+  if (!task) throw notFound('巡回子任务不存在');
+  const episode = get<{status:string;code:string}>('SELECT status,code FROM episodes WHERE id=?', episodeId)!;
+  if (!isAdminRole(user.role) && episode.status === 'pending') throw bad(`${episode.code} 尚未开始，开始赛段后才能记录`);
+  assertTeamLeg(episodeId, teamId, legId);
+  const missing = ['arrive', 'complete'].includes(action) ? missingPrerequisites(episodeId, teamId, legId) : [];
+  if (missing.length) throw bad(`该队伍还没有完成前面的环节：${missing.join('、')}`);
+  const team = get<{status:string}>('SELECT status FROM teams WHERE id=? AND event_id=?', teamId, c.get('event').id);
+  if (!team) throw notFound('队伍不存在');
+  if (!canRecordProgress(user, episodeId, teamId, legId)) throw forbidden('你没有该队伍/站点的记录权限');
+  const lock = editLockReason(user, episode, team); if (lock) throw forbidden(lock);
+  if (['undo_arrive','undo_complete'].includes(action) && !isHostRole(user.role)) throw forbidden('撤销记录仅主办可操作');
+  if (!['arrive','complete','undo_arrive','undo_complete','note'].includes(action)) throw bad('未知巡回动作');
+  const before = get<any>('SELECT * FROM tr_task_progress WHERE episode_id=? AND team_id=? AND task_id=?', episodeId, teamId, taskId);
+  const parent = get<any>('SELECT * FROM progress WHERE episode_id=? AND team_id=? AND leg_id=?', episodeId, teamId, legId);
+  if (parent?.completed_at && ['arrive', 'complete', 'note'].includes(action)) throw bad('巡回已完成，不能再记录子任务');
+  if (action === 'undo_arrive' && before?.completed_at) throw bad('请先撤销巡回任务完成');
+  if (action === 'undo_complete') throw bad('巡回子任务完成不能单独撤销，请联系主办处理');
+  let t = now(); const at = isoOrNull(b.at); if (at) { if (new Date(at).getTime() > Date.now()+120000) throw bad('记录时间不能晚于当前时间'); t=at; }
+  const parentStart = parent?.arrived_at ?? prevEndTime(episodeId, teamId, leg.sort);
+  if (parentStart && new Date(t).getTime() < new Date(parentStart).getTime()) throw bad(`巡回任务时间不能早于巡回开始时间（${parentStart}）`);
+  const cur = before ?? { arrived_at:null, completed_at:null, note:'' }; const next = {...cur};
+  if (action === 'arrive') { if (cur.arrived_at) return true; next.arrived_at=t; }
+  else if (action === 'complete') { if (cur.completed_at) return true; if (!cur.arrived_at) next.arrived_at=t; next.completed_at=t; }
+  else if (action === 'undo_arrive') { next.arrived_at=null; next.completed_at=null; }
+  else if (action === 'note') next.note=str(b.value,1000);
+  tx(() => {
+    let pp = parent;
+    if (!pp && action !== 'undo_arrive') { const start = prevEndTime(episodeId, teamId, leg.sort); upsertProgress(episodeId,teamId,legId,{...emptyProgress(),arrived_at:start ?? t},user.id); pp=get<any>('SELECT * FROM progress WHERE episode_id=? AND team_id=? AND leg_id=?',episodeId,teamId,legId); }
+    if (action === 'undo_arrive' && parent && !parent.completed_at) upsertProgress(episodeId,teamId,legId,{...parent,arrived_at:null},user.id);
+    run(`INSERT INTO tr_task_progress(episode_id,team_id,task_id,arrived_at,completed_at,note,recorded_by,updated_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(episode_id,team_id,task_id) DO UPDATE SET arrived_at=excluded.arrived_at,completed_at=excluded.completed_at,note=excluded.note,recorded_by=excluded.recorded_by,updated_at=excluded.updated_at`,episodeId,teamId,taskId,next.arrived_at,next.completed_at,next.note ?? '',user.id,now());
+    if (action === 'complete') { const n=get<{n:number}>('SELECT COUNT(*) AS n FROM tr_task_progress WHERE episode_id=? AND team_id=? AND task_id IN (SELECT id FROM tr_tasks WHERE leg_id=?) AND completed_at IS NOT NULL',episodeId,teamId,legId)!.n; const total=get<{n:number}>('SELECT COUNT(*) AS n FROM tr_tasks WHERE leg_id=?',legId)!.n; if(n >= Math.min(leg.tr_required_count || total,total) && !(pp?.completed_at)){ const end=next.completed_at!; upsertProgress(episodeId,teamId,legId,{...(pp ?? emptyProgress()),arrived_at:pp?.arrived_at ?? next.arrived_at ?? end,completed_at:end},user.id); chainAfterComplete(episodeId,teamId,leg.sort,end,user.id,'TR'); } }
+  });
+  audit(user,'progress:tr-task','tr_task_progress',`${episodeId}/${teamId}/${taskId}`,before,next); notify('progress',episodeId); return true;
+}
+
+function completeTrParent(c: any, b: any, user: any, episodeId: number, teamId: number, legId: number) {
+  const leg=get<any>("SELECT * FROM legs WHERE id=? AND episode_id=? AND type='TR'",legId,episodeId); if(!leg) throw notFound('环节不存在');
+  const ep=get<any>('SELECT status,code FROM episodes WHERE id=?',episodeId)!; if(!isAdminRole(user.role)&&ep.status==='pending') throw bad(`${ep.code} 尚未开始，开始赛段后才能记录`);
+  const team=get<any>('SELECT status FROM teams WHERE id=? AND event_id=?',teamId,c.get('event').id); if(!team) throw notFound('队伍不存在');
+  if(!canRecordProgress(user,episodeId,teamId,legId)) throw forbidden('你没有该队伍/站点的记录权限'); const lock=editLockReason(user,ep,team);if(lock)throw forbidden(lock);
+  const p=get<any>('SELECT * FROM progress WHERE episode_id=? AND team_id=? AND leg_id=?',episodeId,teamId,legId); if(p?.completed_at)return;
+  const total=get<{n:number}>('SELECT COUNT(*) AS n FROM tr_tasks WHERE leg_id=?',legId)!.n; const req=Math.min(leg.tr_required_count||total,total); const done=get<{n:number}>('SELECT COUNT(*) AS n FROM tr_task_progress WHERE episode_id=? AND team_id=? AND task_id IN (SELECT id FROM tr_tasks WHERE leg_id=?) AND completed_at IS NOT NULL',episodeId,teamId,legId)!.n; if(done<req)throw bad(`还需完成 ${req-done} 个巡回任务`);
+  let t=now();const at=isoOrNull(b.at);if(at){if(new Date(at).getTime()>Date.now()+120000)throw bad('记录时间不能晚于当前时间');t=at;}
+  tx(()=>{const pp=p??{...emptyProgress(),arrived_at:prevEndTime(episodeId,teamId,leg.sort)??t};upsertProgress(episodeId,teamId,legId,{...pp,arrived_at:pp.arrived_at??t,completed_at:t},user.id);chainAfterComplete(episodeId,teamId,leg.sort,t,user.id,'TR');});notify('progress',episodeId);return true;
+}
+
 progressRoutes.post('/progress', async (c) => {
   const user = c.get('user');
   const b = await body(c);
@@ -170,6 +221,7 @@ progressRoutes.post('/progress', async (c) => {
   episodeInEvent(c, episodeId);
   const leg = get<any>('SELECT * FROM legs WHERE id = ? AND episode_id = ?', legId, episodeId);
   if (!leg) throw notFound('环节不存在');
+  if (leg.type === 'TR') { if (b.taskId === undefined && b.trTaskId === undefined) { if (action !== 'complete') throw bad('巡回记录需要选择子任务'); completeTrParent(c,b,user,episodeId,teamId,legId); return c.json({ok:true}); } await recordTrTask(c,b,user,episodeId,teamId,legId,action); return c.json({ok:true}); }
   if (action === 'single') action = 'complete'; // old-client compatibility: every leg records start / end
   const route = assertTeamLeg(episodeId, teamId, legId);
   const episode = get<{ status: string; code: string }>('SELECT status, code FROM episodes WHERE id = ?', episodeId)!;

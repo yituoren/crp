@@ -5,12 +5,12 @@ const auth = require('./auth');
 const { legName, hasDuelQueue, requiresDuelResult } = require('./types');
 const { fmtTime } = require('./time');
 
-const MANDATORY_TYPES = new Set(['SL', 'RI', 'TI', 'DT', 'RB', 'Union', 'Shuffle', 'Trap', 'PS']);
+const MANDATORY_TYPES = new Set(['SL', 'RI', 'TI', 'DT', 'RB', 'Union', 'Shuffle', 'Trap', 'TR', 'PS']);
 const ACK_KEY = 'crp.ackedDepartureNotices';
 
 const race = {
   episodes: [], teams: [], users: [], announcements: [], shopItems: [],
-  currentEpisodeId: 0, assignments: [], progress: [], dtDuels: [], duelQueues: [], penalties: [], pitstop: [], ledger: [], itemLog: [], cutoffUses: [], effects: [],
+  currentEpisodeId: 0, assignments: [], progress: [], trProgress: [], dtDuels: [], duelQueues: [], penalties: [], pitstop: [], ledger: [], itemLog: [], cutoffUses: [], effects: [],
   lastReadId: 0, loaded: false,
   // derived indexes, rebuilt after loads
   teamById: new Map(), legById: new Map(), legOrderIndex: new Map(),
@@ -43,6 +43,7 @@ race.myAssignment = () => race.assignments.find((a) => a.episode_id === (race.cu
 race.lastEpisodeId = () => (race.episodes.length ? race.episodes[race.episodes.length - 1].id : 0);
 race.isLastEpisode = (episodeId) => (episodeId || (race.currentEpisode() || {}).id) === race.lastEpisodeId();
 race.progressOf = (teamId, legId) => race.progress.find((p) => p.team_id === teamId && p.leg_id === legId) || null;
+race.trProgressOf = (teamId, taskId) => race.trProgress.find((p) => p.team_id === teamId && p.task_id === taskId) || null;
 
 /** In a split episode the pit stop is shared, but a team must choose a route before it can race. */
 race.routeGroup = (teamId, ep = race.currentEpisode()) => {
@@ -354,6 +355,10 @@ race.markAnnouncementsRead = async () => {
 // ---------- loading ----------
 race.selectEpisode = (id) => {
   if (id === race.currentEpisodeId) return;
+  // Clear episode-scoped results immediately so the previous stage cannot be
+  // rendered or exported while the new request is pending.
+  lastAppliedProgress = ++progressRequest;
+  Object.assign(race, { assignments: [], progress: [], trProgress: [], dtDuels: [], duelQueues: [], penalties: [], pitstop: [], ledger: [], itemLog: [], cutoffUses: [], effects: [] });
   race.currentEpisodeId = id;
   wx.setStorageSync(epKey(), id);
   changed();
@@ -410,12 +415,13 @@ race.loadProgress = async () => {
   const d = await api(`/episodes/${ep.id}/progress`);
   if (request < lastAppliedProgress || ep.id !== (race.currentEpisode() || {}).id) return;
   lastAppliedProgress = request;
-  Object.assign(race, { progress: d.progress, dtDuels: d.dtDuels || [], duelQueues: d.duelQueues || [], penalties: d.penalties, pitstop: d.pitstop, cutoffUses: d.cutoffUses || [], effects: d.effects || [] });
+  Object.assign(race, { progress: d.progress, trProgress: d.trProgress || [], dtDuels: d.dtDuels || [], duelQueues: d.duelQueues || [], penalties: d.penalties, pitstop: d.pitstop, cutoffUses: d.cutoffUses || [], effects: d.effects || [] });
   changed();
 };
 race.loadLedger = async () => {
   const ep = race.currentEpisode(); if (!ep) return;
   const [l, i] = await Promise.all([api(`/ledger?episodeId=${ep.id}`), api(`/item-log?episodeId=${ep.id}`)]);
+  if (ep.id !== (race.currentEpisode() || {}).id) return;
   race.ledger = l.ledger; race.itemLog = i.items;
   changed();
 };
@@ -430,7 +436,7 @@ race.loadAll = async () => {
 race.reset = () => {
   lastAppliedEpisode = ++episodeRequest;
   lastAppliedProgress = ++progressRequest;
-  Object.assign(race, { loaded: false, episodes: [], teams: [], users: [], announcements: [], shopItems: [], assignments: [], progress: [], dtDuels: [], duelQueues: [], effects: [], penalties: [], pitstop: [], ledger: [], itemLog: [], cutoffUses: [], lastReadId: 0 });
+  Object.assign(race, { loaded: false, episodes: [], teams: [], users: [], announcements: [], shopItems: [], assignments: [], progress: [], trProgress: [], dtDuels: [], duelQueues: [], effects: [], penalties: [], pitstop: [], ledger: [], itemLog: [], cutoffUses: [], lastReadId: 0 });
   race.currentEpisodeId = Number(wx.getStorageSync(epKey()) || 0);
   rebuild();
 };

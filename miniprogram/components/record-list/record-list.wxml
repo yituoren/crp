@@ -1,6 +1,13 @@
 <view class="rc-list">
   <view wx:for="{{rows}}" wx:key="key" class="rc {{item.dim ? 'dim' : ''}}">
     <view class="rc-title"><leg-tag wx:if="{{item.legType}}" type="{{item.legType}}" /><text class="rl-name">{{item.title}}</text></view>
+    <view wx:if="{{item.tour}}" class="lc-f full"><text class="lc-k">巡回进度</text><text class="lc-v">{{item.tour.done}} / {{item.tour.required}} 项</text></view>
+    <view wx:if="{{item.tour}}" class="tr-tasks">
+      <view wx:for="{{item.tour.tasks}}" wx:for-item="task" wx:key="id" class="tr-task">
+        <text class="lc-k">TI · {{task.name}}</text><text class="lc-v">{{task.start}} → {{task.end}} · {{task.state}}</text>
+        <button wx:if="{{task.action}}" class="btn btn-sm btn-text" data-key="{{item.key}}" data-task-id="{{task.id}}" bindtap="taskAct">{{task.action.label}}</button>
+      </view>
+    </view>
     <view class="lc-f"><text class="lc-k">状态</text><text class="lc-v">{{item.state}}</text></view>
     <view class="lc-f"><text class="lc-k">{{item.startLabel}}</text><text class="lc-v rl-t {{item.startHit ? 'hit' : ''}}">{{item.start}}</text></view>
     <view class="lc-f"><text class="lc-k">{{item.endLabel}}</text><text class="lc-v rl-t {{item.endHit ? 'hit' : ''}}">{{item.end}}</text></view>

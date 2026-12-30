@@ -11,7 +11,7 @@ import { recomputeEliminations, lockFromAfterLastRecord } from '../elimination.j
 import { type GroupEpisode, arrangeRoutes, groupAccess, groupSelection, groupSettings, isRouteGroup, lockedGroupPredecessors, requireGroupAccess, saveGroupChoice, syncGroupPredecessors, validateRouteStructure } from '../groupedEpisodes.js';
 import { hasDuelQueueMembers } from '../duelQueue.js';
 
-export const LEG_TYPES = ['SL', 'RI', 'TI', 'DT', 'RB', 'FF', 'Union', 'Shuffle', 'UT', 'YD', 'SB', 'FO', 'Trap', 'SQ', 'PS'] as const;
+export const LEG_TYPES = ['SL', 'RI', 'TI', 'DT', 'RB', 'FF', 'Union', 'Shuffle', 'UT', 'YD', 'SB', 'FO', 'Trap', 'TR', 'SQ', 'PS'] as const;
 export type RecordMode = 'none' | 'single' | 'full';
 /** Defaults per leg type: whether station crew is needed, record mode */
 export const TYPE_DEFAULTS: Record<string, { staff: 0 | 1; mode: RecordMode }> = {
@@ -28,6 +28,7 @@ export const TYPE_DEFAULTS: Record<string, { staff: 0 | 1; mode: RecordMode }> =
   SB: { staff: 1, mode: 'full' },     // Speed Bump
   FO: { staff: 1, mode: 'full' },     // Face Off
   Trap: { staff: 1, mode: 'full' },
+  TR: { staff: 1, mode: 'full' },     // Tour: non-linear TI tasks
   SQ: { staff: 1, mode: 'full' },     // Side quest: follows a main leg, can be entered while the main leg runs, the main leg's clock pauses meanwhile
   PS: { staff: 1, mode: 'full' },   // Pit Stop: check-in
 };
@@ -79,11 +80,16 @@ export function loadEpisodes(eventId: number) {
     tipsByLeg.get(t.leg_id)!.push({ id: t.id, code: t.code, tip: t.tip });
   }
   const enabled = groupAccess(get('SELECT invite_code FROM events WHERE id=?', eventId)?.invite_code);
+  const trByLeg = new Map<number, any[]>();
+  for (const t of all('SELECT * FROM tr_tasks ORDER BY sort, id')) {
+    if (!trByLeg.has(t.leg_id)) trByLeg.set(t.leg_id, []);
+    trByLeg.get(t.leg_id)!.push(t);
+  }
   const legsByEp = new Map<number, any[]>();
   for (const l of legs) {
     if (!legsByEp.has(l.episode_id)) legsByEp.set(l.episode_id, []);
     if (!enabled) delete l.route_group;
-    legsByEp.get(l.episode_id)!.push({ ...l, attachments: attByLeg.get(l.id) ?? [], cutoffs: cutoffsByLeg.get(l.id) ?? [], shop: shopByLeg.get(l.id) ?? [], tips: tipsByLeg.get(l.id) ?? [] });
+    legsByEp.get(l.episode_id)!.push({ ...l, tr_tasks: trByLeg.get(l.id) ?? [], attachments: attByLeg.get(l.id) ?? [], cutoffs: cutoffsByLeg.get(l.id) ?? [], shop: shopByLeg.get(l.id) ?? [], tips: tipsByLeg.get(l.id) ?? [] });
   }
   return episodes.filter(e => !e.grouped || enabled).map((e, index) => {
     if (!enabled) {
@@ -347,6 +353,13 @@ function legFields(b: any, before?: any) {
   if (!f.can_eliminate) f.eliminate_count = 0;
   if (b.dt_group_duel !== undefined && ![true, false, 1, 0].includes(b.dt_group_duel)) throw bad('DT 组内对决开关无效');
   if (f.type !== 'DT' && b.dt_group_duel) throw bad('只有 DT 环节可以开启组内对决');
+  if (f.type === 'TR') {
+    const tasks = Array.isArray(b.trTasks) ? b.trTasks : undefined;
+    const count = b.trRequiredCount === undefined ? Number(before?.tr_required_count ?? 0) : int(b.trRequiredCount, 0);
+    if (tasks && (!tasks.length || tasks.some((t: any) => String(t?.type ?? 'TI') !== 'TI'))) throw bad('巡回暂时只支持 TI 子任务');
+    if (tasks && (count < 1 || count > tasks.length)) throw bad('巡回完成数量必须在子任务数量范围内');
+    if (!tasks && (!before || !Number.isInteger(count) || count < 1)) throw bad('巡回至少需要一个 TI 子任务');
+  }
   if (b.duel_wait_min != null && !(f.type === 'FO' || f.dt_group_duel)) throw bad('只有对抗或启用组内对决的 DT 可设置末队等待时间');
   if (f.duel_wait_min !== null && (!Number.isSafeInteger(f.duel_wait_min) || f.duel_wait_min < 0 ||
       !Number.isFinite(new Date(Date.now() + f.duel_wait_min * 60000).getTime()))) throw bad('末队等待时间必须是有效的非负整数分钟');
@@ -386,7 +399,17 @@ function legFieldsRaw(b: any, before?: any) {
     detour_b: pick('detour_b', 100),
     dt_group_duel: dtGroupDuel,
     duel_wait_min: type === 'FO' || dtGroupDuel ? (b.duel_wait_min === undefined ? before?.duel_wait_min ?? null : b.duel_wait_min) : null,
+    tr_required_count: type === 'TR' ? (b.trRequiredCount === undefined ? (before?.tr_required_count ?? 0) : Math.max(0, int(b.trRequiredCount, 0))) : 0,
   };
+}
+
+function saveTrTasks(legId: number, input: any, required: number) {
+  if (!Array.isArray(input)) return;
+  if (!input.length || input.some((t: any) => String(t?.type ?? 'TI') !== 'TI')) throw bad('巡回暂时只支持 TI 子任务');
+  if (!Number.isSafeInteger(required) || required < 1 || required > input.length) throw bad('巡回完成数量必须在子任务数量范围内');
+  run('DELETE FROM tr_tasks WHERE leg_id=?', legId);
+  input.forEach((t: any, i: number) => run(`INSERT INTO tr_tasks(leg_id,sort,type,name,description,address,map_url,clue_text,judge_criteria,needs_staff,record_mode) VALUES(?,?,?,?,?,?,?,?,?,?,?)`, legId, i + 1, 'TI', str(t.name, 50) || `巡回任务${i + 1}`, str(t.description), str(t.address, 300), str(t.map_url, 500), str(t.clue_text), str(t.judge_criteria), 1, 'full'));
+  run('UPDATE legs SET tr_required_count=? WHERE id=?', required, legId);
 }
 
 episodeRoutes.post('/episodes/:id/legs', hostOnly, async (c) => {
@@ -406,14 +429,15 @@ episodeRoutes.post('/episodes/:id/legs', hostOnly, async (c) => {
   const r = tx(() => {
     if (ps) run('UPDATE legs SET sort = sort + 1 WHERE episode_id = ? AND sort >= ?', episodeId, ps.sort);
     const inserted = run(
-      `INSERT INTO legs(episode_id, sort, type, name, description, address, map_url, clue_text, judge_criteria, open_time, close_time, detour_a, detour_b, dt_group_duel, duel_wait_min, needs_staff, record_mode, cutoff_start, cutoff_interval, shop_open, can_eliminate, eliminate_count)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      episodeId, sort, f.type, f.name, f.description, f.address, f.map_url, f.clue_text, f.judge_criteria, f.open_time, f.close_time, f.detour_a, f.detour_b, f.dt_group_duel, f.duel_wait_min, f.needs_staff, f.record_mode, f.cutoff_start, f.cutoff_interval, f.shop_open, f.can_eliminate, f.eliminate_count,
+      `INSERT INTO legs(episode_id, sort, type, name, description, address, map_url, clue_text, judge_criteria, open_time, close_time, detour_a, detour_b, dt_group_duel, duel_wait_min, needs_staff, record_mode, tr_required_count, cutoff_start, cutoff_interval, shop_open, can_eliminate, eliminate_count)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      episodeId, sort, f.type, f.name, f.description, f.address, f.map_url, f.clue_text, f.judge_criteria, f.open_time, f.close_time, f.detour_a, f.detour_b, f.dt_group_duel, f.duel_wait_min, f.needs_staff, f.record_mode, f.tr_required_count, f.cutoff_start, f.cutoff_interval, f.shop_open, f.can_eliminate, f.eliminate_count,
     );
     if (ep.grouped) {
       run('UPDATE legs SET route_group=? WHERE id=?', b.route_group, Number(inserted.lastInsertRowid));
       arrangeRoutes(episodeId);
     }
+    if (f.type === 'TR') saveTrTasks(Number(inserted.lastInsertRowid), b.trTasks, f.tr_required_count);
     validateBranchPlacement(episodeId);
     return inserted;
   });
@@ -456,13 +480,15 @@ episodeRoutes.put('/legs/:id', hostOnly, async (c) => {
       }
     }
     run(
-      `UPDATE legs SET type=?, name=?, description=?, address=?, map_url=?, clue_text=?, judge_criteria=?, open_time=?, close_time=?, detour_a=?, detour_b=?, dt_group_duel=?, duel_wait_min=?, needs_staff=?, record_mode=?, cutoff_start=?, cutoff_interval=?, shop_open=?, can_eliminate=?, eliminate_count=? WHERE id=?`,
-      f.type, f.name, f.description, f.address, f.map_url, f.clue_text, f.judge_criteria, f.open_time, f.close_time, f.detour_a, f.detour_b, f.dt_group_duel, f.duel_wait_min, f.needs_staff, f.record_mode, f.cutoff_start, f.cutoff_interval, f.shop_open, f.can_eliminate, f.eliminate_count, id,
+      `UPDATE legs SET type=?, name=?, description=?, address=?, map_url=?, clue_text=?, judge_criteria=?, open_time=?, close_time=?, detour_a=?, detour_b=?, dt_group_duel=?, duel_wait_min=?, needs_staff=?, record_mode=?, tr_required_count=?, cutoff_start=?, cutoff_interval=?, shop_open=?, can_eliminate=?, eliminate_count=? WHERE id=?`,
+      f.type, f.name, f.description, f.address, f.map_url, f.clue_text, f.judge_criteria, f.open_time, f.close_time, f.detour_a, f.detour_b, f.dt_group_duel, f.duel_wait_min, f.needs_staff, f.record_mode, f.tr_required_count, f.cutoff_start, f.cutoff_interval, f.shop_open, f.can_eliminate, f.eliminate_count, id,
     );
     if (routeChanged) {
       run('UPDATE legs SET route_group=? WHERE id=?', b.route_group, id);
       arrangeRoutes(before.episode_id);
     }
+    if (f.type === 'TR' && Array.isArray(b.trTasks)) saveTrTasks(id, b.trTasks, f.tr_required_count);
+    else if (f.type !== 'TR' && before.type === 'TR') run('DELETE FROM tr_tasks WHERE leg_id=?', id);
     validateBranchPlacement(before.episode_id);
   });
   audit(c.get('user'), 'update', 'leg', id, before, f);

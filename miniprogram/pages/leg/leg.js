@@ -37,7 +37,7 @@ Page({
   onShareAppMessage: shareApp,
   data: {
     ready: false, missing: false, isHost: false, editable: false, cutoffEditable: false, isCoin: false, unit: '元',
-    leg: null, info: {}, staff: '', form: {}, cutoffs: [], shop: [], dirty: false,
+    leg: null, info: {}, staff: '', form: {}, trTasks: [], cutoffs: [], shop: [], dirty: false,
     typeLabels: TYPES.map((t) => LEG_TYPE_LABEL[t]), typeIndex: 0, fixed: false, fixedLabel: '', routeLabels: ['A 组', 'B 组'],
     shopLabels: [], attachments: [], canUpload: false, uploading: false,
   },
@@ -64,7 +64,7 @@ Page({
     this.setData({
       ready: true, missing: false, isHost: auth.isHost, editable: race.episodes.length > 0 && (auth.isAdmin || ep.status === 'pending'), isCoin, unit: moneyUnit(),
       cutoffEditable: auth.isAdmin || (auth.isHost && ep.status !== 'finished'),
-      leg: { id: leg.id, type: leg.type, name: routeLegName(leg), typeLabel: legTypeLabel(leg.type, last) }, staff, canUpload,
+      leg: { id: leg.id, type: leg.type, name: routeLegName(leg), typeLabel: legTypeLabel(leg.type, last), trTasks: leg.tr_tasks || [] }, staff, canUpload,
       showRoute: !!(ep.grouped && leg.route_group), canMoveRoute: ep.status === 'pending',
       fixed: leg.type === 'SL' || leg.type === 'PS', fixedLabel: `${legTypeLabel(leg.type, last)}（固定）`,
       info: {
@@ -75,6 +75,7 @@ Page({
         detour: leg.type === 'DT' ? `A「${leg.detour_a || '未填写'}」 / B「${leg.detour_b || '未填写'}」` : '',
         groupDuel: leg.type === 'DT' && !!leg.dt_group_duel,
         description: leg.description, clue: leg.clue_text, judge: leg.judge_criteria,
+        trRequired: leg.type === 'TR' ? (leg.tr_required_count || (leg.tr_tasks || []).length) : 0,
       },
       attachments: leg.attachments.map((a) => ({ id: a.id, name: a.filename, meta: `${fmtSize(a.size)} · ${fmtDateTime(a.created_at)}`, mime: a.mime, url: a.url })),
       shopLabels: race.shopItems.map((it) => `${it.name}（${fmtMoney(it.price)} ${moneyUnit()}）`),
@@ -89,7 +90,8 @@ Page({
     this.savedRoute = l.route_group;
     this.savedDuelWait = l.duel_wait_min == null ? null : l.duel_wait_min;
     this.setData({
-      form: { type: l.type, name: l.name, description: l.description, address: l.address, map_url: l.map_url, clue_text: l.clue_text, judge_criteria: l.judge_criteria || '', open_time: l.open_time, close_time: l.close_time, detour_a: l.detour_a, detour_b: l.detour_b, dt_group_duel: this.savedGroupDuel, duel_wait_min: this.savedDuelWait == null ? '' : String(this.savedDuelWait), can_eliminate: !!l.can_eliminate, eliminate_count: l.eliminate_count ? String(l.eliminate_count) : '' },
+      form: { type: l.type, name: l.name, description: l.description, address: l.address, map_url: l.map_url, clue_text: l.clue_text, judge_criteria: l.judge_criteria || '', open_time: l.open_time, close_time: l.close_time, detour_a: l.detour_a, detour_b: l.detour_b, dt_group_duel: this.savedGroupDuel, duel_wait_min: this.savedDuelWait == null ? '' : String(this.savedDuelWait), can_eliminate: !!l.can_eliminate, eliminate_count: l.eliminate_count ? String(l.eliminate_count) : '', tr_required_count: l.tr_required_count ? String(l.tr_required_count) : '' },
+      trTasks: (l.tr_tasks || []).map(t => ({ id: t.id, name: t.name, description: t.description || '', address: t.address || '', map_url: t.map_url || '', clue_text: t.clue_text || '', judge_criteria: t.judge_criteria || '' })),
       typeIndex: Math.max(0, TYPES.indexOf(l.type)),
       routeIndex: l.route_group === 'B' ? 1 : 0,
       cutoffs,
@@ -117,6 +119,10 @@ Page({
     this.touch({ [`shop[${i}].itemId`]: it.id, [`shop[${i}].index`]: k });
   },
   onShopQty(e) { this.touch({ [`shop[${Number(e.currentTarget.dataset.i)}].quantity`]: e.detail.value }); },
+  addTrTask() { this.touch({ trTasks: (this.data.trTasks || []).concat([{ name: `任务 ${(this.data.trTasks || []).length + 1}`, description: '', address: '', map_url: '', clue_text: '', judge_criteria: '' }]) }); },
+  removeTrTask(e) { const a = (this.data.trTasks || []).slice(); a.splice(Number(e.currentTarget.dataset.i), 1); this.touch({ trTasks: a }); },
+  onTrTask(e) { const { i, field } = e.currentTarget.dataset; this.touch({ [`trTasks[${i}].${field}`]: e.detail.value }); },
+  copyTrMap(e) { const url = e.currentTarget.dataset.url; if (url) wx.setClipboardData({ data: url, success: () => toast('地图链接已复制') }); },
   async save() {
     const f = this.data.form;
     if (f.can_eliminate && !(Number(f.eliminate_count) >= 1)) { toast('勾选了可淘汰，请填写淘汰队数'); return; }
@@ -125,8 +131,13 @@ Page({
     const rows = this.data.shop.filter((r) => r.itemId !== '');
     if (rows.some((r) => r.quantity !== '' && !(Number.isInteger(Number(r.quantity)) && Number(r.quantity) >= 0))) { toast('商品数量必须是非负整数，留空表示不限'); return; }
     const shopItems = rows.map((r) => ({ item_id: r.itemId, quantity: r.quantity === '' ? null : Number(r.quantity) }));
-    const { dt_group_duel, duel_wait_min, ...fields } = f;
+    const { dt_group_duel, duel_wait_min, tr_required_count, ...fields } = f;
     const body = Object.assign(fields, { eliminate_count: f.eliminate_count === '' ? '' : Number(f.eliminate_count) });
+    if (f.type === 'TR') {
+      const tasks = this.data.trTasks || []; const required = tr_required_count === '' ? tasks.length : Number(tr_required_count);
+      if (!tasks.length || !Number.isInteger(required) || required < 1 || required > tasks.length) { toast('巡回至少有一个任务，完成数量须在任务总数内'); return; }
+      body.trRequiredCount = required; body.trTasks = tasks.map((t, i) => Object.assign({}, t, { type: 'TI', sort: i + 1 }));
+    }
     const route = this.data.routeIndex ? 'B' : 'A';
     if (this.data.showRoute && this.data.canMoveRoute && this.savedRoute !== route) body.route_group = route;
     if (f.type === 'DT' && this.data.editable && dt_group_duel !== this.savedGroupDuel) body.dt_group_duel = dt_group_duel;

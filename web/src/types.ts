@@ -4,18 +4,18 @@ export interface User { id: number; username: string; displayName: string; role:
 export interface EventInfo { groupedEpisodes?: boolean; id: number; hash: string; name: string; teamSize: number; currencyMode: 'yuan' | 'coin'; rbGap: number; inviteCode?: string; ownerId: number | null; myRole: 'admin' | 'host' | 'crew' }
 export interface EventSummary { id: number; hash: string; name: string; joined: boolean; pending: boolean; role: 'admin' | 'host' | 'crew'; ownerName: string; memberCount: number; episodeCount: number; status: 'pending' | 'running' | 'finished'; createdAt: string }
 
-export const LEG_TYPES = ['SL', 'RI', 'TI', 'DT', 'RB', 'FF', 'Union', 'Shuffle', 'UT', 'YD', 'SB', 'FO', 'Trap', 'SQ', 'PS'] as const;
+export const LEG_TYPES = ['SL', 'RI', 'TI', 'DT', 'RB', 'FF', 'Union', 'Shuffle', 'UT', 'YD', 'SB', 'FO', 'Trap', 'SQ', 'TR', 'PS'] as const;
 export type LegType = (typeof LEG_TYPES)[number];
 export type RecordMode = 'none' | 'single' | 'full';
 /** Display text of a type code: SL shows as Starting Line, others as their code */
 export const typeCode = (t: LegType): string => (t === 'SL' ? 'Starting Line' : t);
 export const LEG_TYPE_LABEL: Record<LegType, string> = {
-  SL: '起跑线', RI: '路线信息', TI: '任务点', DT: '绕道', RB: '路障', FF: '快进/捷径', Union: '联合', Shuffle: '洗牌', UT: '回转点', YD: '让路点', SB: '减速带', FO: '对抗', Trap: '陷阱', SQ: '支线', PS: '中继站',
+  SL: '起跑线', RI: '路线信息', TI: '任务点', DT: '绕道', RB: '路障', FF: '快进/捷径', Union: '联合', Shuffle: '洗牌', UT: '回转点', YD: '让路点', SB: '减速带', FO: '对抗', Trap: '陷阱', SQ: '支线', TR: '巡回', PS: '中继站',
 };
 export const TYPE_DEFAULTS: Record<LegType, { staff: boolean; mode: RecordMode }> = {
   SL: { staff: true, mode: 'full' }, RI: { staff: true, mode: 'full' }, TI: { staff: true, mode: 'full' }, DT: { staff: true, mode: 'full' },
   RB: { staff: true, mode: 'full' }, FF: { staff: true, mode: 'full' }, Union: { staff: true, mode: 'full' }, Shuffle: { staff: true, mode: 'full' }, UT: { staff: true, mode: 'full' },
-  YD: { staff: true, mode: 'full' }, SB: { staff: true, mode: 'full' }, FO: { staff: true, mode: 'full' }, Trap: { staff: true, mode: 'full' }, SQ: { staff: true, mode: 'full' }, PS: { staff: true, mode: 'full' },
+  YD: { staff: true, mode: 'full' }, SB: { staff: true, mode: 'full' }, FO: { staff: true, mode: 'full' }, Trap: { staff: true, mode: 'full' }, SQ: { staff: true, mode: 'full' }, TR: { staff: true, mode: 'full' }, PS: { staff: true, mode: 'full' },
 };
 /** Each leg records one manual "end" time, named by type: Route Info = arrival, Pit Stop = check-in, others = completion */
 export const END_LABEL: Partial<Record<LegType, string>> = { RI: '到达', PS: '签到', SQ: '结束' };
@@ -44,9 +44,12 @@ export interface GroupSelection {
 }
 export interface Leg {
   route_group?: RouteGroup | null;
+  tr_required_count?: number;
+  tr_tasks?: TrTask[];
   id: number; episode_id: number; sort: number; type: LegType; name: string; description: string; address: string; map_url: string;
   clue_text: string; judge_criteria: string | null; open_time: string; close_time: string; detour_a: string; detour_b: string; dt_group_duel: number; duel_wait_min: number | null; needs_staff: number; record_mode: RecordMode; cutoff_start: number; cutoff_interval: number; shop_open: number; can_eliminate: number; eliminate_count: number; attachments: Attachment[]; cutoffs: Cutoff[]; shop: LegShopItem[]; tips: LegTip[];
 }
+export interface TrTask { id: number; leg_id?: number; sort: number; type: 'TI'; name: string; description: string; address: string; map_url: string; clue_text: string; judge_criteria: string | null; needs_staff: number; record_mode: RecordMode }
 export interface Episode {
   grouped?: 0 | 1;
   group_rank_episode_id?: number | null;
@@ -71,6 +74,7 @@ export interface Progress {
   /** Minutes of earlier penalties waited out before the task (sudden-death legs); the task starts this much after arrived_at */
   settle_min: number;
 }
+export interface TrProgress extends Progress { task_id: number; tr_leg_id?: number }
 export interface Penalty { id: number; episode_id: number; team_id: number; team_name: string; minutes: number; reason: string; applied_at: string; applied_by: number | null; applied_by_name: string | null; reverted: number; reverts_id: number | null; leg_id: number | null; leg_name: string | null; kind: 'shop' | 'other'; item_id: number | null; item_name: string | null }
 export interface Cutoff { id: number; name: string; start_min: number; interval_min: number; cost: number }
 /** A leg's 锦囊 tip: tip text is null for crew who may not see it (only hosts and the leg's station do) */

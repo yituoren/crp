@@ -1,6 +1,6 @@
 // Leg types and labels, the same as the website (web/src/types.ts)
 const LEG_TYPE_LABEL = {
-  SL: '起跑线', RI: '路线信息', TI: '任务点', DT: '绕道', RB: '路障', FF: '快进/捷径', Union: '联合', Shuffle: '洗牌', UT: '回转点', YD: '让路点', SB: '减速带', FO: '对抗', Trap: '陷阱', SQ: '支线', PS: '中继站',
+  SL: '起跑线', RI: '路线信息', TI: '任务点', DT: '绕道', RB: '路障', FF: '快进/捷径', Union: '联合', Shuffle: '洗牌', UT: '回转点', YD: '让路点', SB: '减速带', FO: '对抗', Trap: '陷阱', SQ: '支线', TR: '巡回', PS: '中继站',
 };
 /** Display text of a type code: SL shows as Starting Line, others as their code */
 const typeCode = (t) => (t === 'SL' ? 'Starting Line' : t);

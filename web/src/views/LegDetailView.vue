@@ -5,7 +5,7 @@ import { api } from '@/api';
 import { useRace } from '@/stores/race';
 import { useUi } from '@/stores/ui';
 import { fmtDateTime } from '@/utils/time';
-import { LEG_TYPES, LEG_TYPE_LABEL, legTypeLabel, type LegType, type RouteGroup, legName, isDestinationLeg, stockText } from '@/types';
+import { LEG_TYPES, LEG_TYPE_LABEL, legTypeLabel, type LegType, type RouteGroup, type TrTask, legName, isDestinationLeg, stockText } from '@/types';
 import { fmtDurMs } from '@/utils/time';
 import { moneyMode, fmtMoney, moneyUnit } from '@/utils/money';
 import { reactive } from 'vue';
@@ -28,7 +28,11 @@ const auth = useAuth();
 // ---- Host / admin: inline editing ----
 const isFixed = computed(() => leg.value?.type === 'SL' || leg.value?.type === 'PS');
 const selectableTypes = LEG_TYPES.filter((t) => t !== 'SL' && t !== 'PS');
-const form = reactive({ route_group: null as RouteGroup | null, type: 'TI' as LegType, name: '', description: '', address: '', map_url: '', clue_text: '', judge_criteria: '', open_time: '', close_time: '', detour_a: '', detour_b: '', dt_group_duel: false, duel_wait_min: '' as number | '', can_eliminate: false, eliminate_count: '' as number | '' });
+const form = reactive({ route_group: null as RouteGroup | null, type: 'TI' as LegType, name: '', description: '', address: '', map_url: '', clue_text: '', judge_criteria: '', open_time: '', close_time: '', detour_a: '', detour_b: '', dt_group_duel: false, duel_wait_min: '' as number | '', can_eliminate: false, eliminate_count: '' as number | '', tr_required_count: '' as number | '' });
+type TrTaskDraft = Omit<TrTask, 'id' | 'leg_id' | 'sort' | 'type'> & { id?: number };
+const trTasks = ref<TrTaskDraft[]>([]);
+function addTrTask() { trTasks.value.push({ name: `任务 ${trTasks.value.length + 1}`, description: '', address: '', map_url: '', clue_text: '', judge_criteria: '', needs_staff: 1, record_mode: 'full' }); }
+function removeTrTask(i: number) { trTasks.value.splice(i, 1); }
 // Cutoff list: name, start, interval (minutes), cost in coin mode; saved as a whole with the leg
 const cutoffEditable = computed(() => auth.isAdmin || (auth.isHost && !!ep.value && ep.value.status !== 'finished'));
 let savedCutoffs = '';
@@ -54,7 +58,8 @@ function fillForm() {
   filling = true;
   savedGroupDuel = !!l.dt_group_duel;
   savedDuelWait = l.duel_wait_min ?? null;
-  Object.assign(form, { route_group: l.route_group ?? null, type: l.type, name: l.name, description: l.description, address: l.address, map_url: l.map_url, clue_text: l.clue_text, judge_criteria: l.judge_criteria ?? '', open_time: l.open_time, close_time: l.close_time, detour_a: l.detour_a, detour_b: l.detour_b, dt_group_duel: savedGroupDuel, duel_wait_min: savedDuelWait ?? '', can_eliminate: !!l.can_eliminate, eliminate_count: l.eliminate_count || '' });
+  Object.assign(form, { route_group: l.route_group ?? null, type: l.type, name: l.name, description: l.description, address: l.address, map_url: l.map_url, clue_text: l.clue_text, judge_criteria: l.judge_criteria ?? '', open_time: l.open_time, close_time: l.close_time, detour_a: l.detour_a, detour_b: l.detour_b, dt_group_duel: savedGroupDuel, duel_wait_min: savedDuelWait ?? '', can_eliminate: !!l.can_eliminate, eliminate_count: l.eliminate_count || '', tr_required_count: l.tr_required_count || '' });
+  trTasks.value = (l.tr_tasks ?? []).map(t => ({ id: t.id, name: t.name, description: t.description, address: t.address, map_url: t.map_url, clue_text: t.clue_text, judge_criteria: t.judge_criteria ?? '', needs_staff: t.needs_staff, record_mode: t.record_mode }));
   cutoffs.value = (l.cutoffs ?? []).map((c) => ({ id: c.id, name: c.name, start: c.start_min, interval: c.interval_min, cost: c.cost ? String(c.cost) : '' }));
   savedCutoffs = JSON.stringify(cutoffs.value);
   shop.value = (l.shop ?? []).map((s) => ({ itemId: s.item_id, quantity: s.quantity ?? '' }));
@@ -65,14 +70,22 @@ watch(leg, () => { if (!dirty.value) fillForm(); }, { immediate: true });
 watch(form, () => { if (!filling) dirty.value = true; }, { deep: true });
 watch(cutoffs, () => { if (!filling) dirty.value = true; }, { deep: true });
 watch(shop, () => { if (!filling) dirty.value = true; }, { deep: true });
+watch(trTasks, () => { if (!filling) dirty.value = true; }, { deep: true });
 watch(() => form.can_eliminate, (on) => { if (!on) form.eliminate_count = ''; });
 watch(() => form.eliminate_count, (n) => { if (n !== '' && !(Number(n) >= 1)) form.eliminate_count = ''; });
 async function saveLeg() {
   if (!leg.value) return;
   if (form.can_eliminate && !(Number(form.eliminate_count) >= 1)) { ui.toast('勾选了可淘汰，请填写淘汰队数', 'error'); return; }
   const mins = (m: number) => Math.max(0, Math.round(Number(m) || 0));
-  const { route_group, dt_group_duel, duel_wait_min, ...fields } = form;
-  const body: typeof fields & { route_group?: RouteGroup; dt_group_duel?: boolean; duel_wait_min?: number | null } = { ...fields };
+  const { route_group, dt_group_duel, duel_wait_min, tr_required_count, ...fields } = form;
+  const body: typeof fields & { route_group?: RouteGroup; dt_group_duel?: boolean; duel_wait_min?: number | null; trRequiredCount?: number; trTasks?: unknown[] } = { ...fields };
+  if (form.type === 'TR') {
+    if (!trTasks.value.length) { ui.toast('巡回至少添加一个 TI 任务', 'error'); return; }
+    const required = tr_required_count === '' ? trTasks.value.length : Number(tr_required_count);
+    if (!Number.isInteger(required) || required < 1 || required > trTasks.value.length) { ui.toast('巡回完成数量必须在 1 到任务总数之间', 'error'); return; }
+    body.trRequiredCount = required;
+    body.trTasks = trTasks.value.map((t, i) => ({ ...t, type: 'TI', sort: i + 1 }));
+  }
   if (ep.value?.grouped && route_group && route_group !== leg.value.route_group) body.route_group = route_group;
   if (form.type === 'DT' && race.structureEditable && dt_group_duel !== savedGroupDuel) body.dt_group_duel = dt_group_duel;
   if (race.structureEditable && (form.type === 'FO' || (form.type === 'DT' && dt_group_duel))) {
@@ -149,7 +162,22 @@ const fmtSize = (n: number) => (n > 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1
               <div class="form-group"><label>{{ isDestinationLeg(form.type) ? '目的地' : '名称' }}</label><input v-model="form.name" :placeholder="form.type === 'RI' ? '目的地名称，显示时自动加箭头' : form.type === 'PS' ? '中继站所在地' : ''" /></div>
             </div>
           </div>
-          <div v-if="form.type !== 'SQ'" class="edit-section">
+          <div v-if="form.type === 'TR'" class="edit-section">
+            <div class="edit-section-head"><span class="edit-section-title">巡回任务（仅支持 TI）</span><button v-if="race.structureEditable" class="btn btn-text btn-sm" @click="addTrTask"><Icon name="add" size="16" />添加任务</button></div>
+            <div class="text-xs text-gray mb-2">队伍可自行选择顺序完成任务。完成数量达到要求后，巡回整体通过并回到后续主线。</div>
+            <div class="form-group"><label>至少完成数量<span class="text-gray text-sm">（留空表示全部）</span></label><input v-model.number="form.tr_required_count" type="number" min="1" :max="trTasks.length || undefined" step="1" inputmode="numeric" :disabled="!race.structureEditable" /></div>
+            <div v-for="(task, i) in trTasks" :key="task.id ?? i" class="cutoff-edit tr-task-edit">
+              <div class="cutoff-edit-top"><strong>TI {{ i + 1 }}</strong><button v-if="race.structureEditable" class="icon-btn icon-btn-sm icon-btn-danger" title="删除任务" @click="removeTrTask(i)"><Icon name="delete" size="18" /></button></div>
+              <div class="form-group"><label>任务名称</label><input v-model="task.name" placeholder="任务名称" /></div>
+              <div class="form-group"><label>任务说明</label><textarea v-model="task.description" rows="2" /></div>
+              <div class="form-group"><label>地址</label><input v-model="task.address" placeholder="任务地点" /></div>
+              <div class="form-group"><label>地图链接</label><input v-model="task.map_url" placeholder="高德 / 百度地图分享链接" /></div>
+              <div class="form-group"><label>线索原文</label><textarea v-model="task.clue_text" rows="2" /></div>
+              <div class="form-group"><label>判定标准</label><textarea v-model="task.judge_criteria" rows="2" /></div>
+            </div>
+            <div v-if="!trTasks.length" class="text-sm text-gray cutoff-empty">还没有巡回任务，请添加至少一个 TI。</div>
+          </div>
+          <div v-if="form.type !== 'SQ' && form.type !== 'TR'" class="edit-section">
             <div class="edit-section-title">突然死亡</div>
             <label class="check-row elim-row"><input v-model="form.can_eliminate" type="checkbox" :disabled="!race.structureEditable" /> 本环节突然死亡，淘汰<input v-model.number="form.eliminate_count" type="number" min="1" step="1" inputmode="numeric" class="elim-count" :disabled="!form.can_eliminate || !race.structureEditable" @click.prevent.stop /><span>队</span></label>
             <div class="text-xs text-gray">{{ leg.route_group ? '本组' : '所有' }}队伍到达本环节后，按开始时间加本赛段前面环节的净罚时排序，最后到的几队淘汰。赛段末尾按签到的淘汰在「编辑赛段」里设置。</div>
@@ -227,6 +255,16 @@ const fmtSize = (n: number) => (n > 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1
           <div v-if="leg.can_eliminate" class="mb-2"><span class="badge badge-urgent">淘汰 {{ leg.eliminate_count }} 队</span><span class="text-gray text-sm"> 突然死亡：所有队伍到达后，按开始时间加前面环节净罚时，最后到的 {{ leg.eliminate_count }} 队自动淘汰</span></div>
           <div v-if="leg.cutoffs.length" class="mb-2">熔断：<span v-for="c in leg.cutoffs" :key="c.id" class="badge badge-info" style="margin-right: 6px">{{ c.name }} · {{ fmtDurMs(c.start_min * 60000) }} 起 · 每 {{ fmtDurMs(c.interval_min * 60000) }}{{ moneyMode() === 'coin' && c.cost ? ` · ${c.cost} 币` : '' }}</span></div>
           <div v-if="leg.type === 'DT'" class="mb-2">绕道：A「{{ leg.detour_a || '未填写' }}」 / B「{{ leg.detour_b || '未填写' }}」 <span v-if="leg.dt_group_duel" class="badge badge-info">组内对决</span></div>
+          <div v-if="leg.type === 'TR'" class="mb-2">
+            <div>巡回：至少完成 {{ leg.tr_required_count || leg.tr_tasks?.length || 0 }} 项（共 {{ leg.tr_tasks?.length || 0 }} 项）</div>
+            <div v-for="(task, i) in leg.tr_tasks" :key="task.id" class="tr-task-info">
+              <strong>TI{{ i + 1 }} · {{ task.name }}</strong>
+              <div v-if="task.address">地点：{{ task.address }} <a v-if="task.map_url" :href="task.map_url" target="_blank">打开地图</a></div>
+              <div v-if="task.description" class="pre">{{ task.description }}</div>
+              <div v-if="task.clue_text" class="pre alert alert-info">{{ task.clue_text }}</div>
+              <div v-if="task.judge_criteria" class="pre alert alert-warning">判定标准：{{ task.judge_criteria }}</div>
+            </div>
+          </div>
           <div class="section-title text-sm">环节说明</div>
           <div class="pre" :class="{ 'text-gray': !leg.description }">{{ leg.description || '暂无说明' }}</div>
         </div>

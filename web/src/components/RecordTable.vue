@@ -29,6 +29,11 @@ const targetLabel = computed(() => (props.leg.type === 'Union' ? '合作队伍' 
 const label = computed(() => endLabel(props.leg.type));
 const withStart = computed(() => hasStart(props.leg.type));
 const isBranch = computed(() => props.leg.type === 'SQ');
+const isTour = computed(() => props.leg.type === 'TR');
+const tourTasks = computed(() => props.leg.tr_tasks ?? []);
+const tourProgress = (teamId: number, taskId: number) => race.trProgressOf(teamId, taskId);
+const tourDone = (teamId: number) => tourTasks.value.filter(t => tourProgress(teamId, t.id)?.completed_at).length;
+const tourRequired = computed(() => Math.min(props.leg.tr_required_count || tourTasks.value.length, tourTasks.value.length));
 const stateOf = (p: Progress | null) => (isBranch.value ? (p?.completed_at ? '已完成' : p?.arrived_at ? '进行中' : '未进入') : p?.completed_at ? `已${label.value}` : withStart.value && p?.arrived_at ? '进行中' : withStart.value ? '未开始' : `未${label.value}`);
 /** Why the record button is disabled: out of order / extra info missing */
 const disabledReason = (p: Progress | null, block: string | null, teamId: number) => {
@@ -43,7 +48,7 @@ function detourOptions(): string[] {
 </script>
 
 <template>
-  <div class="scroll-table">
+  <div v-if="!isTour" class="scroll-table">
     <table v-mobile-table class="table record-table">
       <thead>
         <tr>
@@ -99,6 +104,26 @@ function detourOptions(): string[] {
               </template>
             </div>
           </td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  <div v-else class="scroll-table tr-record-table">
+    <table v-mobile-table class="table record-table">
+      <thead><tr><th>队伍</th><th>巡回进度</th><th v-for="task in tourTasks" :key="task.id">{{ task.name }}</th><th>操作</th></tr></thead>
+      <tbody>
+        <tr v-for="{ team, p, can, locked, block } in rows" :key="team.id" :style="team.status !== 'alive' ? 'opacity:.55' : ''">
+          <td><strong>{{ team.label }}</strong> <TeamStatus v-if="team.status !== 'alive'" :status="team.status" /></td>
+          <td>{{ tourDone(team.id) }} / {{ tourRequired }}<span v-if="p?.completed_at" class="text-success"> · 已完成</span></td>
+          <td v-for="task in tourTasks" :key="task.id">
+            <template v-if="tourProgress(team.id, task.id)">
+              <span v-if="tourProgress(team.id, task.id)?.completed_at">{{ fmtTime(tourProgress(team.id, task.id)?.arrived_at) }} → {{ fmtTime(tourProgress(team.id, task.id)?.completed_at) }}</span>
+              <span v-else-if="tourProgress(team.id, task.id)?.arrived_at">{{ fmtTime(tourProgress(team.id, task.id)?.arrived_at) }} · 进行中</span><span v-else>未开始</span>
+              <button v-if="can && !locked && !tourProgress(team.id, task.id)?.completed_at" class="btn btn-text btn-sm" @click="rec.trTask(tourProgress(team.id, task.id)?.arrived_at ? 'complete' : 'arrive', team.id, leg.id, task.id)">{{ tourProgress(team.id, task.id)?.arrived_at ? '完成' : '开始' }}</button>
+            </template>
+            <template v-else><span>未开始</span><button v-if="can && !locked" class="btn btn-text btn-sm" :disabled="!!block" @click="rec.trTask('arrive', team.id, leg.id, task.id)">开始</button></template>
+          </td>
+          <td><span v-if="p?.completed_at" class="text-success">已回到主线</span><span v-else-if="can && !locked && tourDone(team.id) >= tourRequired" class="btn btn-sm" @click="rec.complete(team.id, leg.id)">完成巡回</span><span v-else class="text-gray">完成 {{ tourRequired }} 项后可通过</span></td>
         </tr>
       </tbody>
     </table>

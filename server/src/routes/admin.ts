@@ -73,7 +73,7 @@ systemRoutes.get('/system/audit', (c) => {
   return c.json({ logs: all('SELECT * FROM audit_logs ORDER BY id DESC LIMIT ? OFFSET ?', limit, offset), total: get<{ n: number }>('SELECT COUNT(*) AS n FROM audit_logs')!.n });
 });
 
-const TABLES = ['settings', 'users', 'events', 'event_members', 'ann_reads', 'episodes', 'legs', 'attachments', 'teams', 'episode_groups', 'assignments', 'progress', 'dt_duels', 'penalties', 'pitstop_results', 'currency_ledger', 'announcements', 'duel_waits', 'audit_logs'];
+const TABLES = ['settings', 'users', 'events', 'event_members', 'ann_reads', 'episodes', 'legs', 'tr_tasks', 'attachments', 'teams', 'episode_groups', 'assignments', 'progress', 'tr_task_progress', 'dt_duels', 'penalties', 'pitstop_results', 'currency_ledger', 'announcements', 'duel_waits', 'audit_logs'];
 
 systemRoutes.get('/system/export', (c) => {
   const dump: Record<string, unknown> = { format: 'crp-v2', exportedAt: now() };
@@ -111,7 +111,7 @@ systemRoutes.post('/system/reset', async (c) => {
   const includeAccounts = !!b.includeAccounts;
   const me = c.get('user');
   tx(() => {
-    for (const t of ['pitstop_results', 'penalties', 'progress', 'currency_ledger', 'assignments', 'attachments', 'legs', 'episodes', 'teams', 'announcements', 'ann_reads']) run(`DELETE FROM ${t}`);
+    for (const t of ['pitstop_results', 'penalties', 'progress', 'currency_ledger', 'assignments', 'attachments', 'tr_task_progress', 'tr_tasks', 'legs', 'episodes', 'teams', 'announcements', 'ann_reads']) run(`DELETE FROM ${t}`);
     if (includeAccounts) {
       run("DELETE FROM users WHERE role != 'admin'"); // keep admin accounts only
       run('DELETE FROM event_members');

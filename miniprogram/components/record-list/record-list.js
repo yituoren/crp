@@ -70,13 +70,23 @@ Component({
         const inline = can && !frozen && !!(p && p.arrived_at) && !p.completed_at && !(ex.kind === 'detour' && ex.value === '回转');
         extra = { kind: ex.kind, label: ex.label, text: ex.kind === 'detour' ? ex.value || '-' : text, inline, labels: ex.labels, values: ex.values, index: Math.max(0, ex.values.indexOf(ex.value)) };
       }
+      let tour = null;
+      if (leg.type === 'TR') {
+        const tasks = (leg.tr_tasks || []).map((task) => {
+          const tp = race.trProgressOf(team.id, task.id);
+          return { id: task.id, name: task.name, start: fmtTime(tp && tp.arrived_at), end: fmtTime(tp && tp.completed_at), state: tp && tp.completed_at ? '已完成' : tp && tp.arrived_at ? '进行中' : '未开始', action: !locked && can && !frozen && !(tp && tp.completed_at) ? { label: tp && tp.arrived_at ? '完成任务' : '开始任务', kind: tp && tp.arrived_at ? 'complete' : 'arrive' } : null };
+        });
+        const done = tasks.filter((x) => x.state === '已完成').length;
+        tour = { required: leg.tr_required_count || tasks.length, done, tasks };
+        action = done >= tour.required && !p?.completed_at && !locked && can && !frozen ? { type: 'complete', label: '完成巡回' } : null;
+      }
       return {
         key: `${team.id}-${leg.id}`, teamId: team.id, legId: leg.id,
         title: perTeam ? legName(leg) : team.label, legType: perTeam ? leg.type : '', dim: !perTeam && team.status !== 'alive',
         state, startLabel: isBranch ? '开始支线' : startLabel(leg.type), endLabel: isBranch ? '结束支线' : label,
         start: locked ? '-' : fmtTime(race.taskStart(team.id, leg.id)), startHit: race.startDelayed(team.id, leg.id),
         end: locked ? '-' : (leg.type === 'PS' ? fmtTimeSec : fmtTime)(p && p.completed_at), endHit: !!race.uturnOn(team.id, leg.id),
-        extra, action,
+        extra, action, tour,
       };
     },
     render(tickOnly) {
@@ -107,6 +117,11 @@ Component({
       else if (a.type === 'branchStart') record.branch('start', r.teamId, r.legId);
       else if (a.type === 'branchEnd') record.branch('end', r.teamId, r.legId);
       else if (a.type === 'edit') editRecord(race.legById.get(r.legId), race.teamById.get(r.teamId), race.progressOf(r.teamId, r.legId));
+    },
+    taskAct(e) {
+      const r = this.data.rows.find((x) => x.key === e.currentTarget.dataset.key);
+      const taskId = Number(e.currentTarget.dataset.taskId); const task = r && r.tour && r.tour.tasks.find((x) => x.id === taskId);
+      if (r && task && task.action) record.trTask(task.action.kind, r.teamId, r.legId, taskId);
     },
     pickExtra(e) {
       const r = this.data.rows.find((x) => x.key === e.currentTarget.dataset.key);

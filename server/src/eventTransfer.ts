@@ -29,6 +29,7 @@ const USER_COLS: Record<string, string[]> = {
   attachments: ['uploaded_by'],
   assignments: ['user_id'],
   progress: ['recorded_by'],
+  tr_task_progress: ['recorded_by'],
   penalties: ['applied_by'],
   currency_ledger: ['operator_id'],
   item_log: ['operator_id'],
@@ -44,6 +45,7 @@ function selectEventTables(eventId: number): Record<string, Row[]> {
     shop_items: all('SELECT * FROM shop_items WHERE event_id = ? ORDER BY id', eventId),
     episodes: all('SELECT * FROM episodes WHERE event_id = ? ORDER BY id', eventId),
     legs: all(`SELECT * FROM legs WHERE episode_id IN (${ep}) ORDER BY id`, eventId),
+    tr_tasks: all(`SELECT * FROM tr_tasks WHERE leg_id IN (${lg}) ORDER BY id`, eventId),
     leg_cutoffs: all(`SELECT * FROM leg_cutoffs WHERE leg_id IN (${lg}) ORDER BY id`, eventId),
     leg_tips: all(`SELECT * FROM leg_tips WHERE leg_id IN (${lg}) ORDER BY id`, eventId),
     leg_shop_items: all(`SELECT * FROM leg_shop_items WHERE leg_id IN (${lg}) ORDER BY id`, eventId),
@@ -52,6 +54,7 @@ function selectEventTables(eventId: number): Record<string, Row[]> {
     episode_groups: all(`SELECT * FROM episode_groups WHERE episode_id IN (${ep}) ORDER BY episode_id,pick_order`, eventId),
     assignments: all(`SELECT * FROM assignments WHERE episode_id IN (${ep}) ORDER BY id`, eventId),
     progress: all(`SELECT * FROM progress WHERE episode_id IN (${ep}) ORDER BY id`, eventId),
+    tr_task_progress: all(`SELECT * FROM tr_task_progress WHERE episode_id IN (${ep}) ORDER BY id`, eventId),
     duel_waits: all(`SELECT * FROM duel_waits WHERE episode_id IN (${ep}) ORDER BY leg_id, group_key`, eventId),
     dt_duels: all(`SELECT * FROM dt_duels WHERE episode_id IN (${ep}) ORDER BY id`, eventId),
     penalties: all(`SELECT * FROM penalties WHERE episode_id IN (${ep}) ORDER BY id`, eventId),
@@ -193,6 +196,7 @@ export function importEvent(d: Dump, me: AuthUser): { id: number; hash: string; 
              WHERE e.event_id = ? AND l.shop_open = 1`, now(), evId);
     }
     run('UPDATE legs SET shop_open = EXISTS (SELECT 1 FROM leg_shop_items s WHERE s.leg_id = legs.id) WHERE episode_id IN (SELECT id FROM episodes WHERE event_id = ?)', evId);
+    copy('tr_tasks', (r) => ({ ...r, leg_id: ref('legs', r.leg_id) }));
     copy('attachments', (r) => {
       const leg = ref('legs', r.leg_id);
       const data = d.files?.[r.path];
@@ -221,6 +225,7 @@ export function importEvent(d: Dump, me: AuthUser): { id: number; hash: string; 
       try { if (legIds) legIds = JSON.stringify((JSON.parse(legIds) as number[]).map((id) => ref('legs', id)).filter(Boolean)); } catch { legIds = null; }
       return { ...r, episode_id: ref('episodes', r.episode_id), user_id: user, team_id: ref('teams', r.team_id), leg_id: ref('legs', r.leg_id), leg_ids: legIds };
     });
+    copy('tr_task_progress', (r) => ({ ...r, episode_id: ref('episodes', r.episode_id), team_id: ref('teams', r.team_id), task_id: ref('tr_tasks', r.task_id), recorded_by: mapUser(r.recorded_by) }));
     copy('progress', (r) => ({ ...r, episode_id: ref('episodes', r.episode_id), team_id: ref('teams', r.team_id), leg_id: ref('legs', r.leg_id), target_team_id: ref('teams', r.target_team_id), tip_id: ref('leg_tips', r.tip_id), recorded_by: mapUser(r.recorded_by) }));
     if (hasGroups && get(`SELECT 1 FROM progress p JOIN episodes e ON e.id=p.episode_id
         JOIN legs l ON l.id=p.leg_id

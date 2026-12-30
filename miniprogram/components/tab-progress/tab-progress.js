@@ -11,6 +11,7 @@ const W = { time: 56, dur: 64, extra: 76 };
 /** Legs with extra info get extra columns at the end of the group; pit stops get "penalty" and "final" */
 function extraCols(leg, hasDuels) {
   const type = leg.type;
+  if (type === 'TR') return (leg.tr_tasks || []).map((t, i) => `TI${i + 1} · ${t.name}`);
   if (type === 'DT' || type === 'FO') {
     const cols = type === 'DT' ? ['绕道选择'] : [];
     if (hasDuels || hasDuelQueue(leg) || (type === 'DT' && leg.dt_group_duel)) cols.push('战胜队伍');
@@ -89,6 +90,11 @@ Component({
       return { start: fmtTime(bp.arrived_at), end: bp.completed_at ? fmtTime(bp.completed_at) : '进行中', dur: fmtDurMs(ms), cls: bp.completed_at ? 'done' : 'arrived' };
     },
     extraVal(teamId, l, i) {
+      if (l.type === 'TR') {
+        const p = race.trProgressOf(teamId, l.tr_tasks && l.tr_tasks[i] ? l.tr_tasks[i].id : -1);
+        if (!p || !p.arrived_at) return '-';
+        return p.completed_at ? `${fmtTime(p.arrived_at)} → ${fmtTime(p.completed_at)}` : `${fmtTime(p.arrived_at)} · 进行中`;
+      }
       if (l.type === 'PS') {
         const r = race.pitstop.find((x) => x.team_id === teamId);
         if (i === 0) return !r || !r.penalty_minutes ? '-' : fmtPenMin(r.penalty_minutes);
@@ -208,7 +214,8 @@ Component({
         for (const g of this.groups) {
           const p = race.progressOf(row.id, g.leg.id);
           const bp = g.br ? race.progressOf(row.id, g.br.id) : null;
-          const live = (p && p.arrived_at && !p.completed_at) || (bp && bp.arrived_at && !bp.completed_at);
+          const taskLive = g.leg.type === 'TR' && (g.leg.tr_tasks || []).some((t) => { const tp = race.trProgressOf(row.id, t.id); return tp && tp.arrived_at && !tp.completed_at; });
+          const live = (p && p.arrived_at && !p.completed_at) || (bp && bp.arrived_at && !bp.completed_at) || taskLive;
           if (live) {
             this.groupCells(row.id, g).forEach((cell, i) => {
               const old = row.cells[c + i];

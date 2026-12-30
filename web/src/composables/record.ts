@@ -11,10 +11,10 @@ export function useRecord() {
   const ui = useUi();
   const auth = useAuth();
 
-  async function post(action: string, teamId: number, legId: number, value?: string, at?: string | null, proof?: { duelId: number }) {
+  async function post(action: string, teamId: number, legId: number, value?: string, at?: string | null, proof?: { duelId: number }, taskId?: number) {
     const ep = race.currentEpisode;
     if (!ep) throw new Error('未选择赛段');
-    const d = await api('/progress', { method: 'POST', body: { episodeId: ep.id, teamId, legId, action, value, at: at ?? undefined, ...proof } });
+    const d = await api('/progress', { method: 'POST', body: { episodeId: ep.id, teamId, legId, action, value, at: at ?? undefined, ...(taskId === undefined ? {} : { taskId }), ...proof } });
     await race.loadProgress();
     return d;
   }
@@ -84,5 +84,17 @@ export function useRecord() {
   async function setValue(action: 'detour' | 'roadblock' | 'ff' | 'note' | 'target', teamId: number, legId: number, value: string) {
     try { await post(action, teamId, legId, value); ui.toast('已保存'); } catch (e) { ui.error(e); }
   }
-  return { complete, arrive, branch, undo, setValue };
+  async function trTask(action: 'arrive' | 'complete' | 'undo_arrive' | 'undo_complete', teamId: number, legId: number, taskId: number) {
+    const team = race.teamById.get(teamId)?.label ?? '';
+    const task = race.currentEpisode?.legs.find(l => l.id === legId)?.tr_tasks?.find(t => t.id === taskId);
+    if (action === 'undo_arrive' || action === 'undo_complete') {
+      if (!(await ui.confirm('撤销巡回任务记录', `撤销「${team}」的「${task?.name ?? '任务'}」记录？`, { danger: true }))) return;
+      try { await post(action, teamId, legId, undefined, undefined, undefined, taskId); ui.toast('已撤销'); } catch (e) { ui.error(e); }
+      return;
+    }
+    const at = await pickTime(action === 'arrive' ? '开始巡回任务' : '完成巡回任务', `「${team}」${action === 'arrive' ? '开始' : '完成'}「${task?.name ?? '任务'}」。`);
+    if (!at) return;
+    try { await post(action, teamId, legId, undefined, at, undefined, taskId); ui.toast(action === 'arrive' ? '已记录开始' : '已记录完成'); } catch (e) { ui.error(e); }
+  }
+  return { complete, arrive, branch, undo, setValue, trTask };
 }

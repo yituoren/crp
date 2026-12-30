@@ -5,10 +5,10 @@ const { askTime, toast } = require('./dialogs');
 const { endLabel, legName, requiresDuelResult } = require('./types');
 const { fmtTime, fmtTimeSec } = require('./time');
 
-async function post(action, teamId, legId, value, at, duelId) {
+async function post(action, teamId, legId, value, at, duelId, taskId) {
   const ep = race.currentEpisode();
   if (!ep) throw new Error('未选择赛段');
-  const d = await api('/progress', { method: 'POST', body: { episodeId: ep.id, teamId, legId, action, value, at: at || undefined, duelId } });
+  const d = await api('/progress', { method: 'POST', body: { episodeId: ep.id, teamId, legId, action, value, at: at || undefined, duelId, taskId } });
   await race.loadProgress();
   return d;
 }
@@ -59,4 +59,17 @@ async function setValue(action, teamId, legId, value) {
   try { await post(action, teamId, legId, value); toast('已保存'); } catch (e) { toast(e.message); }
 }
 
-module.exports = { complete, branch, setValue };
+async function trTask(action, teamId, legId, taskId) {
+  const team = (race.teamById.get(teamId) || {}).label || '';
+  const leg = race.legById.get(legId); const task = leg && (leg.tr_tasks || []).find(t => t.id === taskId);
+  if (!leg || !task) return;
+  if (action === 'undo_arrive' || action === 'undo_complete') {
+    try { await post(action, teamId, legId, undefined, undefined, undefined, taskId); toast('已撤销'); } catch (e) { toast(e.message); }
+    return;
+  }
+  const at = await askTime(action === 'arrive' ? '开始巡回任务' : '完成巡回任务', `「${team}」${action === 'arrive' ? '开始' : '完成'}「${task.name}」。`);
+  if (!at) return;
+  try { await post(action, teamId, legId, undefined, at, undefined, taskId); toast(action === 'arrive' ? '已记录开始' : '已记录完成'); } catch (e) { toast(e.message); }
+}
+
+module.exports = { complete, branch, setValue, trTask };

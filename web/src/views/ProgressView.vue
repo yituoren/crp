@@ -102,6 +102,7 @@ const defeatedByLeg = computed(() => {
 });
 /** Legs with extra info get extra columns at the end of the group; pit stops get "penalty" and "final" */
 function extraCols(l: Leg): string[] {
+  if (l.type === 'TR') return (l.tr_tasks ?? []).map((t, i) => `TI${i + 1} · ${t.name}`);
   if (l.type === 'DT') return l.dt_group_duel || defeatedByLeg.value.has(l.id) ? ['绕道选择', '战胜队伍'] : ['绕道选择'];
   if (l.type === 'FO' && (hasDuelQueue(l) || defeatedByLeg.value.has(l.id))) return ['战胜队伍'];
   if (l.type === 'RB') return ['完成人'];
@@ -113,6 +114,12 @@ function extraCols(l: Leg): string[] {
 }
 const extraCol = (l: Leg) => extraCols(l).length > 0;
 function extraVal(teamId: number, l: Leg, i = 0): string {
+  if (l.type === 'TR') {
+    const p = race.trProgressOf(teamId, l.tr_tasks?.[i]?.id ?? -1);
+    if (!p?.arrived_at) return '-';
+    if (p.completed_at) return `${fmtTime(p.arrived_at)} → ${fmtTime(p.completed_at)}`;
+    return `${fmtTime(p.arrived_at)} · 进行中`;
+  }
   if (l.type === 'FO' || (l.type === 'DT' && i === 1)) return Array.from(defeatedByLeg.value.get(l.id)?.get(teamId) ?? []).join('、');
   if (l.type === 'PS') {
     const r = race.pitstop.find((x) => x.team_id === teamId);

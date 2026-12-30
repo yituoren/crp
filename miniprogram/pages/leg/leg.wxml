@@ -26,6 +26,22 @@
         <view class="form-group lg-gap"><view class="label">{{form.type === 'RI' || form.type === 'PS' ? '目的地' : '名称'}}</view><input value="{{form.name}}" data-field="name" bindinput="onField" placeholder="{{form.type === 'RI' ? '目的地名称，显示时自动加箭头' : form.type === 'PS' ? '中继站所在地' : ''}}" /></view>
       </view>
 
+      <view wx:if="{{form.type === 'TR'}}" class="lg-sec">
+        <view class="flex-between"><text class="lg-sec-title">巡回任务（仅支持 TI）</text><view wx:if="{{editable}}" class="lg-link" bindtap="addTrTask"><icon-m name="add" size="16" color="#0b57d0" />添加任务</view></view>
+        <view class="text-xs text-gray">队伍可自行选择顺序完成任务，达到要求后回到后续主线。</view>
+        <view class="form-group lg-gap"><view class="label">至少完成数量（留空表示全部）</view><input type="number" value="{{form.tr_required_count}}" disabled="{{!editable}}" data-field="tr_required_count" bindinput="onField" /></view>
+        <view wx:for="{{trTasks}}" wx:key="id" class="lg-row">
+          <view class="lg-row-top"><text class="text-sm">TI {{index + 1}}</text><view wx:if="{{editable}}" class="lg-del" data-i="{{index}}" bindtap="removeTrTask"><icon-m name="delete" size="18" color="#b3261e" /></view></view>
+          <input class="field lg-gap" value="{{item.name}}" data-i="{{index}}" data-field="name" bindinput="onTrTask" placeholder="任务名称" />
+          <textarea class="lg-ta" value="{{item.description}}" data-i="{{index}}" data-field="description" bindinput="onTrTask" placeholder="任务说明" />
+          <input class="field lg-gap" value="{{item.address}}" data-i="{{index}}" data-field="address" bindinput="onTrTask" placeholder="任务地址" />
+          <input class="field lg-gap" value="{{item.map_url}}" data-i="{{index}}" data-field="map_url" bindinput="onTrTask" placeholder="地图链接" />
+          <textarea class="lg-ta" value="{{item.clue_text}}" data-i="{{index}}" data-field="clue_text" bindinput="onTrTask" placeholder="线索原文" />
+          <textarea class="lg-ta" value="{{item.judge_criteria}}" data-i="{{index}}" data-field="judge_criteria" bindinput="onTrTask" placeholder="判定标准" />
+        </view>
+        <view wx:if="{{!trTasks.length}}" class="text-sm text-gray">还没有巡回任务，请添加至少一个 TI。</view>
+      </view>
+
       <view wx:if="{{form.type !== 'SQ'}}" class="lg-sec">
         <view class="lg-sec-title">突然死亡</view>
         <view class="lg-elim">
@@ -109,6 +125,16 @@
       <view wx:if="{{info.elim}}" class="lg-line"><text class="badge badge-danger">淘汰 {{info.elim}} 队</text><text class="text-gray text-sm"> 突然死亡：所有队伍到达后，按开始时间加前面环节净罚时，最后到的 {{info.elim}} 队自动淘汰</text></view>
       <view wx:if="{{info.cutoffs.length}}" class="lg-line flex">熔断：<text wx:for="{{info.cutoffs}}" wx:key="index" class="badge badge-info">{{item}}</text></view>
       <view wx:if="{{info.detour}}" class="lg-line">绕道：{{info.detour}} <text wx:if="{{info.groupDuel}}" class="badge badge-info">组内对决</text></view>
+      <view wx:if="{{leg.type === 'TR'}}" class="lg-line">
+        <view>巡回：至少完成 {{info.trRequired}} 项；可选 TI 任务 {{leg.tr_tasks.length}} 项</view>
+        <view wx:for="{{leg.tr_tasks}}" wx:key="id" class="tr-task-info">
+          <view class="lg-sub">TI {{index + 1}} · {{item.name}}</view>
+          <view wx:if="{{item.address}}">地点：{{item.address}} <text wx:if="{{item.map_url}}" class="lg-link-inline" data-url="{{item.map_url}}" bindtap="copyTrMap">复制地图链接</text></view>
+          <view wx:if="{{item.description}}" class="pre">{{item.description}}</view>
+          <view wx:if="{{item.clue_text}}" class="alert pre">{{item.clue_text}}</view>
+          <view wx:if="{{item.judge_criteria}}" class="alert alert-warning pre">判定标准：{{item.judge_criteria}}</view>
+        </view>
+      </view>
       <view class="lg-sub">环节说明</view>
       <view class="pre {{info.description ? '' : 'text-gray'}}">{{info.description || '暂无说明'}}</view>
       <block wx:if="{{info.clue}}"><view class="lg-sub">线索原文</view><view class="alert pre">{{info.clue}}</view></block>
