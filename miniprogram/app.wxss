@@ -85,7 +85,7 @@ view, text, input, textarea, button { box-sizing: border-box; }
 .tag-SB { background: #FFCC01; color: #3D3000; }
 .tag-Trap { background: #7B4E33; }
 .tag-SQ { background: #BF1463; }
-.tag-TR { background: #0F766E; }
+.tag-TR { background: #306F9A; }
 .tag-Shuffle { background: #6618CC; }
 .tag-UT { background: #78716C; }
 .tag-YD { background: #0E7490; }

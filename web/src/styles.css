@@ -234,6 +234,7 @@ select.input-sm { padding-right: 26px; background-position: right 8px center; }
 .tag-SB { background: #FFCC01; color: #3D3000; }     /* Speed Bump */
 .tag-Trap { background: #7B4E33; }                   /* Trap */
 .tag-SQ { background: #BF1463; }                     /* Side Quest */
+.tag-TR { background: #306F9A; }                     /* Tour */
 .tag-Shuffle { background: #6618CC; }                /* Shuffle */
 /* Types without artwork: colours chosen not to clash with the above */
 .tag-UT { background: #78716C; }                     /* U-Turn */
